@@ -9,7 +9,8 @@ COPY crawler/package.json crawler/package.json
 COPY viewer/package.json viewer/package.json
 COPY pipeline-health/package.json pipeline-health/package.json
 COPY id-boundary/package.json id-boundary/package.json
-RUN corepack enable && corepack prepare pnpm@11.18.0 --activate && pnpm install --frozen-lockfile
+# Node.js 25 以降は corepack を同梱しないため、明示的にインストールしてから有効化する。
+RUN npm install -g corepack@0.36.0 && corepack enable && corepack prepare pnpm@11.18.0 --activate && pnpm install --frozen-lockfile
 
 COPY prisma ./prisma
 COPY viewer ./viewer

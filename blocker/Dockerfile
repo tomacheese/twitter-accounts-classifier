@@ -8,7 +8,8 @@ COPY pnpm-workspace.yaml package.json pnpm-lock.yaml ./
 COPY blocker/package.json blocker/package.json
 COPY twitter-client/package.json twitter-client/package.json
 COPY id-boundary/package.json id-boundary/package.json
-RUN corepack enable && corepack prepare pnpm@11.18.0 --activate && pnpm install --frozen-lockfile
+# Node.js 25 以降は corepack を同梱しないため、明示的にインストールしてから有効化する。
+RUN npm install -g corepack@0.36.0 && corepack enable && corepack prepare pnpm@11.18.0 --activate && pnpm install --frozen-lockfile
 
 COPY prisma ./prisma
 COPY twitter-client ./twitter-client
