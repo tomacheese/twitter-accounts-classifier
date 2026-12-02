@@ -147,7 +147,7 @@ export async function peekWorkItemCandidates(
     FROM "AnalysisWorkItem"
     WHERE "kind" = ANY(${input.kinds})
       AND "status" IN ('queued', 'leased', 'failed')
-      AND "availableAt" <= now()
+      AND "availableAt" <= now()::timestamptz(3)
       AND ("leaseExpiresAt" IS NULL OR "leaseExpiresAt" < now())
       AND "attemptCount" < "maxAttempts"
     ORDER BY "priority" DESC, "availableAt" ASC
@@ -184,7 +184,7 @@ export async function claimWorkItemBatchByIds(
       FROM "AnalysisWorkItem"
       WHERE "id" = ANY(${input.ids})
         AND "status" IN ('queued', 'leased', 'failed')
-        AND "availableAt" <= now()
+        AND "availableAt" <= now()::timestamptz(3)
         AND ("leaseExpiresAt" IS NULL OR "leaseExpiresAt" < now())
         AND "attemptCount" < "maxAttempts"
       FOR UPDATE SKIP LOCKED
@@ -223,7 +223,7 @@ export async function claimNextWorkItem(
         `SELECT "id" FROM "AnalysisWorkItem"
        WHERE "kind" = ANY($1)
          AND "status" IN ('queued', 'leased', 'failed')
-         AND "availableAt" <= now()
+         AND "availableAt" <= now()::timestamptz(3)
          AND ("leaseExpiresAt" IS NULL OR "leaseExpiresAt" < now())
          AND "attemptCount" < "maxAttempts"
        ORDER BY "priority" DESC, "availableAt" ASC
