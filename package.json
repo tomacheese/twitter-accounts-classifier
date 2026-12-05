@@ -12,5 +12,5 @@
   "dependencies": {
     "@prisma/client": "^6.0.0"
   },
-  "packageManager": "pnpm@12.24.0"
+  "packageManager": "pnpm@12.26.0"
 }
