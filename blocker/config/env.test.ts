@@ -5,6 +5,9 @@ import {
   getBlockActionDelayMs,
   getBlockMaxPerAccountPerRun,
   getBlockTargetNotFoundMaxAttempts,
+  getBlockFrequencyWindowDays,
+  getBlockFrequencyPoolSize,
+  getBlockStarvationSlots,
 } from './env'
 
 const ENV_KEYS = [
@@ -13,6 +16,9 @@ const ENV_KEYS = [
   'BLOCK_ACTION_DELAY_MS',
   'BLOCK_MAX_PER_ACCOUNT_PER_RUN',
   'BLOCK_TARGET_NOT_FOUND_MAX_ATTEMPTS',
+  'BLOCK_FREQUENCY_WINDOW_DAYS',
+  'BLOCK_FREQUENCY_POOL_SIZE',
+  'BLOCK_STARVATION_SLOTS',
 ] as const
 
 afterEach(() => {
@@ -71,5 +77,65 @@ describe('getBlockTargetNotFoundMaxAttempts', () => {
   it('rejects a non-positive-integer value', () => {
     process.env.BLOCK_TARGET_NOT_FOUND_MAX_ATTEMPTS = '-1'
     expect(() => getBlockTargetNotFoundMaxAttempts()).toThrow(/positive integer/)
+  })
+})
+
+describe.each([
+  ['BLOCK_FREQUENCY_WINDOW_DAYS', getBlockFrequencyWindowDays, 90, 36_500],
+  ['BLOCK_FREQUENCY_POOL_SIZE', getBlockFrequencyPoolSize, 500, 2_147_483_647],
+] as const)('%s', (name, getter, defaultValue, max) => {
+  it(`defaults to ${defaultValue} when unset or empty`, () => {
+    expect(getter()).toBe(defaultValue)
+    process.env[name] = ''
+    expect(getter()).toBe(defaultValue)
+  })
+
+  it('returns the configured positive integer', () => {
+    process.env[name] = '7'
+    expect(getter()).toBe(7)
+  })
+
+  it.each(['0', '-1', '1.5', '0x10', '1e3', '+1', 'abc'])('rejects %s', (value) => {
+    process.env[name] = value
+    expect(() => getter()).toThrow(`${name} environment variable must be a positive integer`)
+  })
+
+  it('accepts the upper limit and rejects a larger value', () => {
+    process.env[name] = String(max)
+    expect(getter()).toBe(max)
+    process.env[name] = String(max + 1)
+    expect(() => getter()).toThrow(`${name} environment variable must be at most ${max}`)
+  })
+})
+
+describe('getBlockStarvationSlots', () => {
+  it('defaults to 10 when unset or empty', () => {
+    expect(getBlockStarvationSlots()).toBe(10)
+    process.env.BLOCK_STARVATION_SLOTS = ''
+    expect(getBlockStarvationSlots()).toBe(10)
+  })
+
+  it('allows 0 to disable starvation slots', () => {
+    process.env.BLOCK_STARVATION_SLOTS = '0'
+    expect(getBlockStarvationSlots()).toBe(0)
+  })
+
+  it('returns the configured non-negative integer', () => {
+    process.env.BLOCK_STARVATION_SLOTS = '25'
+    expect(getBlockStarvationSlots()).toBe(25)
+  })
+
+  it.each(['-1', '1.5', '0x10', '1e3', '+1', '00', 'abc'])('rejects %s', (value) => {
+    process.env.BLOCK_STARVATION_SLOTS = value
+    expect(() => getBlockStarvationSlots()).toThrow(
+      'BLOCK_STARVATION_SLOTS environment variable must be a non-negative integer',
+    )
+  })
+
+  it('rejects a value above the int4 maximum', () => {
+    process.env.BLOCK_STARVATION_SLOTS = '2147483648'
+    expect(() => getBlockStarvationSlots()).toThrow(
+      'BLOCK_STARVATION_SLOTS environment variable must be at most 2147483647',
+    )
   })
 })

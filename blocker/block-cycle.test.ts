@@ -56,6 +56,9 @@ function fakeDeps(overrides: Partial<Record<string, unknown>> = {}) {
       actionDelayMs: 0,
       maxPerAccountPerRun: 50,
       targetNotFoundMaxAttempts: 3,
+      frequencyWindowDays: 90,
+      frequencyPoolSize: 500,
+      starvationSlots: 10,
     },
     sleepImpl: vi.fn().mockResolvedValue(undefined),
     ...overrides,
@@ -75,6 +78,7 @@ describe('runBlockAccountCycle', () => {
       50,
       3,
       21_600,
+      { frequencyWindowDays: 90, frequencyPoolSize: 500, starvationSlots: 10 },
     )
   })
 
@@ -135,6 +139,9 @@ describe('runBlockAccountCycle', () => {
         actionDelayMs: 2000,
         maxPerAccountPerRun: 50,
         targetNotFoundMaxAttempts: 3,
+        frequencyWindowDays: 90,
+        frequencyPoolSize: 500,
+        starvationSlots: 10,
       },
     })
 
