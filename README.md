@@ -55,6 +55,9 @@ Viewer には認証機構がなく、フォロー・フォロワー・ブロッ�
 | `BLOCK_ACTION_DELAY_MS`               | -    | 1 件ブロックするごとの待機時間 (ミリ秒)。デフォルト 2000                                                                                                                                                                  |
 | `BLOCK_MAX_PER_ACCOUNT_PER_RUN`       | -    | 1 アカウント・1 サイクルあたりのブロック上限件数。デフォルト 50                                                                                                                                                           |
 | `BLOCK_TARGET_NOT_FOUND_MAX_ATTEMPTS` | -    | code 50 (`BlockTargetNotFoundError`) を許容する最大試行回数 (初回を含む)。デフォルト 3                                                                                                                                    |
+| `BLOCK_FREQUENCY_WINDOW_DAYS`         | -    | ブロック候補の優先度に使う頻出度 (直近に収集されたツイート数) を数える日数。デフォルト 90、上限 36500 |
+| `BLOCK_FREQUENCY_POOL_SIZE`           | -    | 候補選定で confidence 上位からこの件数だけを取り、頻出度の降順で並べ替える。デフォルト 500。`BLOCK_MAX_PER_ACCOUNT_PER_RUN` を下回る値は後者に引き上げられる |
+| `BLOCK_STARVATION_SLOTS`              | -    | 1 回の選定のうち、頻出度に関係なく `labeledAt` が古い順に割り当てる件数。デフォルト 10。0 で無効。`BLOCK_MAX_PER_ACCOUNT_PER_RUN` を超える値は後者に切り詰められる |
 | `RELABELER_INTERVAL_SECONDS`          | -    | relabeler worker の実行間隔 (秒)。デフォルト 30                                                                                                                                                                           |
 | `RELABELER_PRODUCER_BATCH_SIZE`       | -    | relabeler producer (stale scan) が 1 cycle あたりに scan する Account 件数。デフォルト 5000                                                                                                                               |
 | `RELABELER_WORKER_BATCH_SIZE`         | -    | relabeler worker が 1 cycle あたりに claim する work item の上限件数 (concurrency 分の合計ではなく 1 レーンあたりの値)。デフォルト 2000                                                                                   |

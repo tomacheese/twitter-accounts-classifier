@@ -26,6 +26,37 @@ function parsePositiveIntEnv(name: string, defaultValue: number): number {
   return Number(raw)
 }
 
+const INT4_MAX = 2_147_483_647
+const MAX_FREQUENCY_WINDOW_DAYS = 36_500
+
+/**
+ * SQL へ `::int` で束縛する値用に、PostgreSQL の int4 上限を超える値も拒否する。
+ * @param name - 環境変数名
+ * @param defaultValue - 未設定・空文字時のデフォルト値
+ * @param allowZero - 0 を許可するか
+ * @param max - 許可する上限値。日数のように SQL 側の演算で int4 より先に範囲外になる値で下げる
+ * @returns 読み取った整数
+ */
+function parseInt4Env(
+  name: string,
+  defaultValue: number,
+  allowZero: boolean,
+  max = INT4_MAX,
+): number {
+  const raw = process.env[name]
+  if (raw === undefined || raw === '') return defaultValue
+  const pattern = allowZero ? /^(0|[1-9]\d*)$/ : /^[1-9]\d*$/
+  if (!pattern.test(raw)) {
+    const kind = allowZero ? 'a non-negative integer' : 'a positive integer'
+    throw new Error(`${name} environment variable must be ${kind}`)
+  }
+  const value = Number(raw)
+  if (value > max) {
+    throw new Error(`${name} environment variable must be at most ${max}`)
+  }
+  return value
+}
+
 /**
  * crawler の CRAWL_INTERVAL_SECONDS とは独立した値であり、揃える必要はないため別の環境変数として読む。
  * @returns ブロック実行間隔 (秒)
@@ -66,4 +97,28 @@ export function getBlockTargetNotFoundMaxAttempts(): number {
  */
 export function getBlockStaleThresholdMultiplier(): number {
   return parsePositiveIntEnv('BLOCK_STALE_THRESHOLD_MULTIPLIER', 3)
+}
+
+/**
+ * 頻出度は自前の収集に現れた回数であり、窓を広げるほど収集範囲の偏りも積み上がる。
+ * @returns 頻出度を数える直近の日数
+ */
+export function getBlockFrequencyWindowDays(): number {
+  return parseInt4Env('BLOCK_FREQUENCY_WINDOW_DAYS', 90, false, MAX_FREQUENCY_WINDOW_DAYS)
+}
+
+/**
+ * 頻出度の集計コストを抑えるため、confidence 上位のこの件数だけを頻出度で並べ替える。
+ * @returns confidence 上位から頻出度の集計へ渡す件数
+ */
+export function getBlockFrequencyPoolSize(): number {
+  return parseInt4Env('BLOCK_FREQUENCY_POOL_SIZE', 500, false)
+}
+
+/**
+ * 低頻度の候補が選ばれ続けない状態を避けるため、`labeledAt` が古い順に割り当てる件数。
+ * @returns 1 回の選定のうち飢餓対策に割り当てる件数 (0 で無効)
+ */
+export function getBlockStarvationSlots(): number {
+  return parseInt4Env('BLOCK_STARVATION_SLOTS', 10, true)
 }

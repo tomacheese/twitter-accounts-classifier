@@ -1,7 +1,10 @@
 import {
   getBlockActionDelayMs,
+  getBlockFrequencyPoolSize,
+  getBlockFrequencyWindowDays,
   getBlockIntervalSeconds,
   getBlockMaxPerAccountPerRun,
+  getBlockStarvationSlots,
   getBlockTargetNotFoundMaxAttempts,
 } from './env'
 
@@ -13,6 +16,9 @@ export interface BlockLimits {
   actionDelayMs: number
   maxPerAccountPerRun: number
   targetNotFoundMaxAttempts: number
+  frequencyWindowDays: number
+  frequencyPoolSize: number
+  starvationSlots: number
 }
 
 /**
@@ -26,5 +32,8 @@ export function loadBlockLimits(): BlockLimits {
     actionDelayMs: getBlockActionDelayMs(),
     maxPerAccountPerRun: getBlockMaxPerAccountPerRun(),
     targetNotFoundMaxAttempts: getBlockTargetNotFoundMaxAttempts(),
+    frequencyWindowDays: getBlockFrequencyWindowDays(),
+    frequencyPoolSize: getBlockFrequencyPoolSize(),
+    starvationSlots: getBlockStarvationSlots(),
   }
 }

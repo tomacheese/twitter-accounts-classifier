@@ -327,6 +327,11 @@ export async function runBlockAccountCycle(
       deps.limits.maxPerAccountPerRun,
       deps.limits.targetNotFoundMaxAttempts,
       deps.limits.intervalSeconds,
+      {
+        frequencyWindowDays: deps.limits.frequencyWindowDays,
+        frequencyPoolSize: deps.limits.frequencyPoolSize,
+        starvationSlots: deps.limits.starvationSlots,
+      },
     )
 
     let blockedCount = 0
