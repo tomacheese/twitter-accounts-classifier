@@ -58,8 +58,10 @@ Viewer には認証機構がなく、フォロー・フォロワー・ブロッ�
 | `BLOCK_FREQUENCY_WINDOW_DAYS`         | -    | ブロック候補の優先度に使う頻出度 (直近に収集されたツイート数) を数える日数。デフォルト 90、上限 36500 |
 | `BLOCK_FREQUENCY_POOL_SIZE`           | -    | 候補選定で confidence 上位からこの件数だけを取り、頻出度の降順で並べ替える。デフォルト 500。`BLOCK_MAX_PER_ACCOUNT_PER_RUN` を下回る値は後者に引き上げられる |
 | `BLOCK_STARVATION_SLOTS`              | -    | 1 回の選定のうち、頻出度に関係なく `labeledAt` が古い順に割り当てる件数。デフォルト 10。0 で無効。`BLOCK_MAX_PER_ACCOUNT_PER_RUN` を超える値は後者に切り詰められる |
-| `RELABELER_INTERVAL_SECONDS`          | -    | relabeler worker の実行間隔 (秒)。デフォルト 30                                                                                                                                                                           |
-| `RELABELER_PRODUCER_BATCH_SIZE`       | -    | relabeler producer (stale scan) が 1 cycle あたりに scan する Account 件数。デフォルト 5000                                                                                                                               |
+| `RELABELER_INTERVAL_SECONDS`          | -    | relabeler が処理するものがなかったとき・サイクルが失敗したときに、次のサイクルまで待つ秒数。処理が進んでいる間は待たずに次のサイクルへ進む。デフォルト 30 |
+| `RELABELER_FULL_SWEEP_INTERVAL_HOURS` | -    | ルール版が変わっていなくても、前回の全件スイープの完了からこの時間が経つとスイープをやり直す (取りこぼしの修復用)。デフォルト 168 (7 日) |
+| `RELABELER_INDEX_MAX_AGE_SECONDS`     | -    | 構築済みの返信・bio・自己返信プロモーションのインデックスを再利用してよい最大の秒数。コーパスの先頭行が動けば、これより前でも作り直す。デフォルト 300 |
+| `RELABELER_PRODUCER_BATCH_SIZE`       | -    | relabeler の全件スイープが 1 cycle あたりに scan する Account 件数。デフォルト 5000                                                                                                                               |
 | `RELABELER_WORKER_BATCH_SIZE`         | -    | relabeler worker が 1 cycle あたりに claim する work item の上限件数 (concurrency 分の合計ではなく 1 レーンあたりの値)。デフォルト 2000                                                                                   |
 | `RELABELER_WORKER_CONCURRENCY`        | -    | relabeler worker の evaluate フェーズの並行度。デフォルト 1                                                                                                                                                               |
 | `RELABELER_WORKER_CHUNK_SIZE`         | -    | relabeler worker が claim/evaluate する際の 1 chunk あたりの account 件数。デフォルト 1000                                                                                                    |
@@ -68,9 +70,21 @@ Viewer には認証機構がなく、フォロー・フォロワー・ブロッ�
 
 ## relabel backfill の運用契約
 
-`relabeler` サービスは crawl とは独立して常駐し、`RELABELER_INTERVAL_SECONDS` (デフォルト 30 秒) ごとに stale scan と `account_relabel` キューの drain を行う。デフォルト設定 (batch size 現行維持・concurrency 1) では、新規/更新ラベル追加後の対象アカウント数が `RELABELER_WORKER_BATCH_SIZE` (デフォルト 2000) 件を大きく超えない範囲であれば数分〜数十分程度で `currentRuleVersion` coverage が収束する。対象が Account 全件規模 (約 247 万件) に及ぶ場合は、producer の `RELABELER_PRODUCER_BATCH_SIZE` による段階的な queued 化と drain 速度の両方に依存するため、より長い時間を要する。進捗は viewer の System 画面「Relabel backfill」セクションの coverage 表・backlog 表・scan cursor 更新時刻で確認できる。
+`relabeler` サービスは crawl とは独立して常駐する単一のプロセスで、`account_relabel` キューを drain し続ける。処理が進んでいる間は待たずに次のサイクルへ進み、処理するものがないときだけ `RELABELER_INTERVAL_SECONDS` (デフォルト 30 秒) 待つ。
+
+relabel の要求は次の 3 つの経路で入る。
+
+- 新規 Account の挿入と同じ文で要求する。
+- crawl で変更を検知した既存ラベル済みの account に要求する。
+- 全件スイープが、現行のルール版で評価済みでない account に要求する。
+
+全件スイープは、ルール集合 (`excludeFromStaleScan` を除く) の版が前回完了したスイープから変わったときと、前回の完了から `RELABELER_FULL_SWEEP_INTERVAL_HOURS` (デフォルト 168 時間) が経ったときだけ走る。進行中の位置と完了状態は `RelabelScanCursor` に保存し、再起動後も続きから再開する。初回のデプロイでは、導入前から残る状態なしの account を拾うために 1 回走る。スイープの進捗は viewer の System 画面「Relabel backfill」セクションの coverage 表・backlog 表・scan cursor 更新時刻で確認できる。
+
+サイクルごとに `Relabel cycle:` で始まる 1 行のログを出す。走査件数・要求件数・インデックスの再利用有無と構築時間・drain 時間・1 件あたりの処理時間・要求から claim と完了までの遅延が分かる。何も処理しなかったサイクルは、1 時間に 1 回の集計だけを出す。
 
 **重要**: 本番機の `compose.prod.yaml` はこのリポジトリに含まれないため、このリポジトリの `compose.yaml` に追随して本番の compose 定義へ `relabeler` サービスを追加するまでは、本番へのデプロイと同時に relabel が一切実行されなくなる (crawler の `entrypoint.sh` からは `relabel-worker` を呼び出さなくなったため)。crawler イメージの更新と `relabeler` サービス追加は同一デプロイで反映すること。
+
+**重要**: `prisma/baseline/incremental.sql` は、`relabeler` の起動前に、既存の DB へ適用すること。`compose.yaml` の `migrate` サービスは `prisma/baseline/apply.sh` で自動的に適用する。`RelabelScanCursor` の列が無い DB では、新しい `relabeler` はスイープ状態を読めずに起動できない。インデックスは `CREATE INDEX CONCURRENTLY` で作るため、書き込みを止めない。
 
 ## recent tweets backfill の運用契約
 
