@@ -66,54 +66,57 @@ describe.skipIf(!process.env.DATABASE_URL)(
   },
 )
 
-describe.skipIf(!process.env.DATABASE_URL)('upsertAccountsBulk relabel enqueue (integration)', () => {
-  const prisma = getPrismaClient()
+describe.skipIf(!process.env.DATABASE_URL)(
+  'upsertAccountsBulk relabel enqueue (integration)',
+  () => {
+    const prisma = getPrismaClient()
 
-  beforeEach(async () => {
-    await clearAccountTables(prisma)
-  })
-
-  async function relabelTriggerIds(): Promise<string[]> {
-    const items = await prisma.analysisWorkItem.findMany({
-      where: { kind: 'account_relabel', triggerType: 'account' },
-      orderBy: { triggerId: 'asc' },
+    beforeEach(async () => {
+      await clearAccountTables(prisma)
     })
-    expect(items.every((item) => item.status === 'queued')).toBe(true)
-    return items.map((item) => item.triggerId)
-  }
 
-  it('requests a relabel for each newly inserted account in the same statement', async () => {
-    await upsertAccountsBulk(prisma, [makeInput('910001'), makeInput('910002')])
+    async function relabelTriggerIds(): Promise<string[]> {
+      const items = await prisma.analysisWorkItem.findMany({
+        where: { kind: 'account_relabel', triggerType: 'account' },
+        orderBy: { triggerId: 'asc' },
+      })
+      expect(items.every((item) => item.status === 'queued')).toBe(true)
+      return items.map((item) => item.triggerId)
+    }
 
-    expect(await relabelTriggerIds()).toEqual(['910001', '910002'])
-  })
+    it('requests a relabel for each newly inserted account in the same statement', async () => {
+      await upsertAccountsBulk(prisma, [makeInput('910001'), makeInput('910002')])
 
-  it('does not add another work item when the same account is upserted again, changed or not', async () => {
-    await upsertAccountsBulk(prisma, [makeInput('910001')])
-    await upsertAccountsBulk(prisma, [makeInput('910001')])
-    await upsertAccountsBulk(prisma, [makeInput('910001', { displayName: 'Changed' })])
+      expect(await relabelTriggerIds()).toEqual(['910001', '910002'])
+    })
 
-    expect(await relabelTriggerIds()).toEqual(['910001'])
-  })
+    it('does not add another work item when the same account is upserted again, changed or not', async () => {
+      await upsertAccountsBulk(prisma, [makeInput('910001')])
+      await upsertAccountsBulk(prisma, [makeInput('910001')])
+      await upsertAccountsBulk(prisma, [makeInput('910001', { displayName: 'Changed' })])
 
-  it('does not request a relabel when only existing accounts are updated', async () => {
-    await upsertAccountsBulk(prisma, [makeInput('910001')])
-    await prisma.analysisWorkItem.deleteMany()
+      expect(await relabelTriggerIds()).toEqual(['910001'])
+    })
 
-    await upsertAccountsBulk(prisma, [makeInput('910001', { displayName: 'Changed' })])
+    it('does not request a relabel when only existing accounts are updated', async () => {
+      await upsertAccountsBulk(prisma, [makeInput('910001')])
+      await prisma.analysisWorkItem.deleteMany()
 
-    expect(await relabelTriggerIds()).toEqual([])
-  })
+      await upsertAccountsBulk(prisma, [makeInput('910001', { displayName: 'Changed' })])
 
-  it('requests a relabel only for the new accounts in a mixed batch', async () => {
-    await upsertAccountsBulk(prisma, [makeInput('910001')])
-    await prisma.analysisWorkItem.deleteMany()
+      expect(await relabelTriggerIds()).toEqual([])
+    })
 
-    await upsertAccountsBulk(prisma, [
-      makeInput('910001', { displayName: 'Changed' }),
-      makeInput('910002'),
-    ])
+    it('requests a relabel only for the new accounts in a mixed batch', async () => {
+      await upsertAccountsBulk(prisma, [makeInput('910001')])
+      await prisma.analysisWorkItem.deleteMany()
 
-    expect(await relabelTriggerIds()).toEqual(['910002'])
-  })
-})
+      await upsertAccountsBulk(prisma, [
+        makeInput('910001', { displayName: 'Changed' }),
+        makeInput('910002'),
+      ])
+
+      expect(await relabelTriggerIds()).toEqual(['910002'])
+    })
+  },
+)
