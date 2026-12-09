@@ -23,7 +23,7 @@ export interface RelabelResult {
  * 今すぐ全件を先頭から re-scan して account_relabel を要求したい場合の手動 CLI (`pnpm relabel`) 向けエントリポイントとして用意する。
  * 走査位置はプロセス内だけで持ち、常駐ワーカーのスイープ状態 (RelabelScanCursor) は読み書きしない。
  * rule 評価・label 永続化はここでは行わず、stale な account の enqueue だけを行う。
- * 評価・永続化は relabel-worker.ts の evaluateAccountRelabelItems (relabeler-entrypoint loop 経由) が担う。
+ * 評価・永続化は relabel-worker.ts の evaluateAccountRelabelItems (常駐ワーカー経由) が担う。
  * @param prisma - 使用する Prisma クライアント
  * @param registry - stale 判定に使うラベルルールのレジストリ
  * @returns scan した account の総数と account_relabel を要求した総数

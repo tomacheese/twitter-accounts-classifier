@@ -59,6 +59,26 @@ describe('runRelabelWorkerLoop', () => {
     expect(sleep).toHaveBeenCalledTimes(2)
   })
 
+  it('スイープの走査を行ったサイクルの次は、work item の成功がなくても待たない', async () => {
+    const controller = new AbortController()
+    const sweeping: RelabelCycleResult = { claimed: 0, succeeded: 0, sweepRan: true }
+    const runCycle = vi
+      .fn()
+      .mockResolvedValueOnce(sweeping)
+      .mockResolvedValueOnce(sweeping)
+      .mockImplementationOnce(() => {
+        controller.abort()
+        return Promise.resolve(idle)
+      })
+    const { deps, sleep } = makeDeps(runCycle, controller)
+
+    await runRelabelWorkerLoop(prisma, { intervalMs: INTERVAL_MS, signal: controller.signal }, deps)
+
+    expect(runCycle).toHaveBeenCalledTimes(3)
+    // 待つのは、アイドルだった最後のサイクルの後だけ。
+    expect(sleep).toHaveBeenCalledTimes(1)
+  })
+
   it('停止が要求されたら、実行中のサイクルを完了してから新しいサイクルを始めずに終了する', async () => {
     const controller = new AbortController()
     let finished = false

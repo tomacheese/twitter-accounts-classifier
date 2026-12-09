@@ -603,8 +603,7 @@ async function runSweepStep(
 
 /**
  * lease 失効後に complete も新しい request も来ず取り残された行を、claim 候補を確定する前に回収する。
- * あくまで補助的な self-heal であり、この処理固有の失敗 (SQL timeout 等) で
- * 通常の claimable drain まで止めないよう、例外は握りつぶして続行する。
+ * 補助的な self-heal なので、この処理の失敗で通常の drain まで止めないよう、例外は握りつぶして続行する。
  * 前回の実行から ORPHAN_RECOVERY_MIN_INTERVAL_MS が経っていなければ何もしない。
  */
 async function recoverOrphansIfDue(
@@ -676,7 +675,7 @@ export function formatCycleLog(metrics: RelabelCycleMetrics): string {
 
 /**
  * 何も処理しなかったサイクルを数え、一定間隔ごとに集計だけをログに出す。
- * アイドル時の 1 秒ごとのログで、ログ量が処理量ではなくサイクル数に比例するのを避ける。
+ * ログ量が、アイドル時のサイクル数に比例するのを避ける。
  */
 function recordIdleCycle(context: RelabelWorkerContext): void {
   context.idleCycles += 1
@@ -846,10 +845,13 @@ export interface RelabelWorkerLoopDeps {
   sleep: (ms: number, signal: AbortSignal) => Promise<void>
 }
 
+/** Node のタイマーが受け付ける最大の待ち時間。超えると 1 ミリ秒に丸められ、待たずに空回りする。 */
+const MAX_TIMER_DELAY_MS = 2_147_483_647
+
 /** 経過時間か中断のどちらか早いほうで解決する。停止の要求が待ち時間の分だけ遅れないようにする。 */
 async function sleepUnlessAborted(ms: number, signal: AbortSignal): Promise<void> {
   // 中断は AbortError での拒否になるが、停止を待つ側にとっては正常な解決である。
-  await delay(ms, undefined, { signal }).catch(() => undefined)
+  await delay(Math.min(ms, MAX_TIMER_DELAY_MS), undefined, { signal }).catch(() => undefined)
 }
 
 const DEFAULT_LOOP_DEPS: RelabelWorkerLoopDeps = {
@@ -860,7 +862,7 @@ const DEFAULT_LOOP_DEPS: RelabelWorkerLoopDeps = {
 
 /**
  * relabel のサイクルを、停止の要求があるまで回し続ける。
- * 成功が 1 件以上あれば待たずに次へ進み、それ以外 (アイドル・成功 0・例外) は待ってから次へ進む。
+ * 成功が 1 件以上あるか、スイープの走査を行ったサイクルの次は待たずに進み、それ以外 (アイドル・成功 0・例外) は待ってから次へ進む。
  * 例外は記録して続行する。コンテキストの作成に失敗した場合も、待って作り直す。
  * @param prisma - Prisma クライアント
  * @param options - 待ち時間と中断のシグナル
@@ -878,7 +880,8 @@ export async function runRelabelWorkerLoop(
     try {
       context ??= await createContext(prisma)
       const result = await runCycle(prisma, context)
-      didWork = result.succeeded > 0
+      // スイープの走査も進捗として扱い、1 ページごとに待たずに続けて全件を走査する。
+      didWork = result.succeeded > 0 || result.sweepRan
     } catch (error) {
       logger.error('Relabel worker cycle failed', error as Error)
       captureException(error, { source: 'relabel-worker.runRelabelWorkerLoop' })

@@ -21,6 +21,9 @@ fi
     cat "$BASELINE_DIR/baseline.sql" "$BASELINE_DIR/tweet-$VARIANT.sql" "$BASELINE_DIR/functions.sql"
 } | new_psql -q -1 >/dev/null
 
+# baseline の後に流す冪等な DDL。これがないと、新しい relabel-worker はスイープ状態の列を読めず起動できない。
+new_psql -q -v ON_ERROR_STOP=1 -f "$BASELINE_DIR/incremental.sql" >/dev/null
+
 # ALTER TYPE ... ADD VALUE は、追加した値を同じトランザクション内では使えないため、単独の文で実行する。
 if [ "${ENUM_UPDATED:-0}" = 1 ]; then
     new_psql -q -c "ALTER TYPE \"AccountLabelChangeType\" ADD VALUE IF NOT EXISTS 'updated'" >/dev/null

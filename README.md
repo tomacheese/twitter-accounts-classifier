@@ -70,7 +70,7 @@ Viewer には認証機構がなく、フォロー・フォロワー・ブロッ�
 
 ## relabel backfill の運用契約
 
-`relabeler` サービスは crawl とは独立して常駐する単一のプロセスで、`account_relabel` キューを drain し続ける。処理が進んでいる間は待たずに次のサイクルへ進み、処理するものがないときだけ `RELABELER_INTERVAL_SECONDS` (デフォルト 30 秒) 待つ。
+`relabeler` サービスは crawl とは独立して常駐する単一のプロセスで、`account_relabel` キューを drain し続ける。処理が進んでいる間 (work item の成功、またはスイープの走査) は待たずに次のサイクルへ進み、処理するものがないときだけ `RELABELER_INTERVAL_SECONDS` (デフォルト 30 秒) 待つ。
 
 relabel の要求は次の 3 つの経路で入る。
 

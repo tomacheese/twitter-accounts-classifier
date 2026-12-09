@@ -95,7 +95,8 @@ enum RecentTweetsFetchStatus {
 }
 
 // 更新頻度の高い列を Account から分離した表。
-// lastRecentTweetsAttemptedAt の更新だけが HOT にならず、他の列の更新は HOT になる。
+// lastCrawledAt にはインデックスがあるため、この列の更新は HOT にならない。
+// lastRecentTweetsAttemptedAt の更新も HOT にならず、インデックスのない他の列の更新は HOT になる。
 // backfill 候補 selector 用の部分インデックス (WHERE lastRecentTweetsAttemptedAt IS NULL) は、
 // baseline.sql の raw SQL で管理する。
 // storage は fillfactor 70。

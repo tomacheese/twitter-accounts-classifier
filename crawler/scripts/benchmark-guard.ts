@@ -1,7 +1,7 @@
 /**
  * 本番 DB への誤実行を防ぐガード。ベンチマークは `bench_` の架空アカウントを大量に INSERT するため、
- * `localhost`/`127.0.0.1` 以外への接続はデフォルトで拒否する。別ホストで実行する場合は
- * `BENCHMARK_ALLOW_NON_LOCALHOST=1` を明示指定する。
+ * `localhost`/`127.0.0.1` 以外への接続はデフォルトで拒否する。
+ * 別ホストで実行する場合だけ、`BENCHMARK_ALLOW_NON_LOCALHOST=1` を明示指定する。
  * @param databaseUrl - 検証対象の `DATABASE_URL`
  * @param scriptName - エラーメッセージに出すスクリプト名
  */
