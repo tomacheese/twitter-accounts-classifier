@@ -234,14 +234,17 @@ async function readTableStats(prisma: PrismaClient): Promise<Map<string, TableSt
   return new Map(rows.map((row) => [row.relname, row]))
 }
 
-async function readStatementCalls(prisma: PrismaClient): Promise<bigint> {
-  const rows = await prisma.$queryRaw<{ calls: bigint | null }[]>`
-    SELECT sum(calls)::bigint AS calls
+/** クエリごとの呼び出し回数。差分で、計測の窓の中でどの文が何回発行されたかを見る。 */
+async function readStatementBreakdown(prisma: PrismaClient): Promise<Map<string, bigint>> {
+  const rows = await prisma.$queryRaw<{ query: string; calls: bigint }[]>`
+    SELECT left(regexp_replace(query, '\\s+', ' ', 'g'), 90) AS query, sum(calls)::bigint AS calls
     FROM pg_stat_statements
     WHERE userid = (SELECT oid FROM pg_roles WHERE rolname = current_user)
       AND dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+      AND query NOT LIKE '%pg_stat_statements%'
+    GROUP BY 1
   `
-  return rows[0].calls ?? 0n
+  return new Map(rows.map((row) => [row.query, row.calls]))
 }
 
 /** 初回スイープを完了させる。変更前は、全件を 1 周するまでサイクルを回す。 */
@@ -284,22 +287,36 @@ async function runIdle(prisma: PrismaClient): Promise<void> {
     // 起動時の一度きりの処理 (ラベル定義の確定など) を、DB 文の計測に含めないため、最初のサイクルが回るまで待つ。
     while (counter.cycles < 2) await delay(50)
     const cyclesAtStart = counter.cycles
-    const callsBefore = await readStatementCalls(measurement)
+    const breakdownBefore = await readStatementBreakdown(measurement)
     await delay(IDLE_SECONDS * 1000)
     await handle.stop()
     await disconnectPrisma()
     // バックエンドの統計は、接続を閉じたときに確実に反映される。
     await delay(2000)
 
-    // 読み取り自身は、次の読み取りに 1 回として数えられるため、差分から 1 引く。
-    const statements = (await readStatementCalls(measurement)) - callsBefore - 1n
+    const breakdownAfter = await readStatementBreakdown(measurement)
     const windowCycles = counter.cycles - cyclesAtStart
+    // Prisma のドライバが接続の確認に出す `SELECT 1` は、アプリの文ではないため別に数える。
+    const DRIVER_PING = 'SELECT $1'
+    const deltas = [...breakdownAfter].map(([query, calls]) => ({
+      query,
+      delta: calls - (breakdownBefore.get(query) ?? 0n),
+    }))
+    const statements = deltas
+      .filter((entry) => entry.query !== DRIVER_PING)
+      .reduce((sum, entry) => sum + entry.delta, 0n)
+    const driverPings = deltas.find((entry) => entry.query === DRIVER_PING)?.delta ?? 0n
     const statsAfter = await readTableStats(measurement)
     const delta = (table: string, key: keyof TableStat): bigint =>
       BigInt(statsAfter.get(table)?.[key] ?? 0) - BigInt(statsBefore.get(table)?.[key] ?? 0)
     log(
-      `idle ${String(IDLE_SECONDS)}s: cycles=${String(windowCycles)} statements=${String(statements)} (limit ${String(windowCycles * 2 + 2)})`,
+      `idle ${String(IDLE_SECONDS)}s: cycles=${String(windowCycles)} statements=${String(statements)} (limit ${String(windowCycles * 2 + 2)}) driverPings=${String(driverPings)}`,
     )
+    const topStatements = deltas
+      .filter((entry) => entry.delta > 0n)
+      .toSorted((left, right) => Number(right.delta - left.delta))
+      .slice(0, 8)
+    for (const entry of topStatements) log(`idle statement x${String(entry.delta)}: ${entry.query}`)
     for (const table of ['Account', 'AccountLabelState', 'AccountCrawlState', 'AnalysisWorkItem']) {
       log(
         `idle ${table}: seq_scan+=${String(delta(table, 'seq_scan'))} seq_tup_read+=${String(delta(table, 'seq_tup_read'))} idx_scan+=${String(delta(table, 'idx_scan'))} idx_tup_fetch+=${String(delta(table, 'idx_tup_fetch'))}`,
@@ -485,6 +502,10 @@ async function runUpsertThroughput(prisma: PrismaClient): Promise<void> {
   const insertNew = process.env.BENCHMARK_UPSERT_NEW === '1'
   const withoutIndex = process.env.BENCHMARK_WITHOUT_INDEX === '1'
   if (withoutIndex) await prisma.$executeRawUnsafe(`DROP INDEX IF EXISTS "${BIO_INDEX_NAME}"`)
+  const indexRows = await prisma.$queryRaw<{ present: bigint }[]>`
+    SELECT count(*)::bigint AS present FROM pg_indexes WHERE indexname = ${BIO_INDEX_NAME}
+  `
+  const indexState = indexRows[0].present > 0n ? 'present' : 'absent'
   try {
     const offset = insertNew ? LARGE_ACCOUNT_COUNT : 0
     const startedAt = performance.now()
@@ -497,7 +518,7 @@ async function runUpsertThroughput(prisma: PrismaClient): Promise<void> {
     const seconds = (performance.now() - startedAt) / 1000
     const rows = UPSERT_BATCHES * UPSERT_BATCH_SIZE
     log(
-      `upsert-throughput (${insertNew ? 'insert' : 'update'}, index ${withoutIndex ? 'absent' : 'present'}): ${(rows / seconds).toFixed(0)} rows/s (${String(rows)} rows in ${seconds.toFixed(1)}s)`,
+      `upsert-throughput (${insertNew ? 'insert' : 'update'}, index ${indexState}): ${(rows / seconds).toFixed(0)} rows/s (${String(rows)} rows in ${seconds.toFixed(1)}s)`,
     )
   } finally {
     if (withoutIndex) {
