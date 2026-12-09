@@ -84,7 +84,8 @@ model Account {
   blockOutboxEntriesAsBlocker  BlockOutboxEntry[]    @relation("BlockOutboxBlocker")
   blockOutboxEntriesAsBlocked  BlockOutboxEntry[]    @relation("BlockOutboxBlocked")
 
-  // followersCount、tweetCount、lastCrawledAt、cover のインデックスは使用実績がないため作らない。
+  // followersCount、tweetCount、cover のインデックスは使用実績がないため作らない。
+  // lastCrawledAt は AccountCrawlState にあり、そのインデックスは bio コーパスの取得のために作る。
   // storage: fillfactor 80 (baseline.sql で設定する)。
 }
 
@@ -105,6 +106,10 @@ model AccountCrawlState {
   lastRecentTweetsAttemptedAt DateTime?                @db.Timestamptz(3)
   lastRecentTweetsFetchedAt   DateTime?                @db.Timestamptz(3)
   recentTweetsFetchStatus     RecentTweetsFetchStatus?
+
+  // 部分インデックス (recent tweets 未試行) は raw SQL で管理する。
+  // このインデックスは baseline.sql ではなく incremental.sql で作る。
+  @@index([lastCrawledAt(sort: Desc), accountId(sort: Desc)])
 }
 
 // パーティション親表。この schema は HASH(accountId) x 32 版 (複合 PK) を表す。
@@ -690,10 +695,10 @@ model AnalysisWorkItem {
   dependencyKey    String?
   lastErrorCode    String?
   lastErrorSummary String?
+  // claim 用の部分インデックス (status, availableAt, priority) は baseline.sql で管理する。
 
   // 同じ完了イベントを複数回通知しても WorkItem を重複生成しないための論理一意キー。
   @@unique([kind, triggerType, triggerId])
-  // claim 用の部分インデックス (status, availableAt, priority) は baseline.sql で管理する。
 }
 
 // 完了した論理キーの台帳。30 日保持する。
@@ -731,9 +736,13 @@ model AnalysisRun {
 // account_relabel producer の incremental scan 位置を永続化する singleton テーブル。
 // 1 行だけを持ち、id は常に固定値 "singleton" を使う。
 model RelabelScanCursor {
-  id                   String   @id @default("singleton")
+  id                   String    @id @default("singleton")
   lastScannedAccountId BigInt?
-  updatedAt            DateTime @updatedAt @db.Timestamptz(3)
+  updatedAt            DateTime  @updatedAt @db.Timestamptz(3)
+  // 全件スイープの状態。列は baseline.sql ではなく incremental.sql で追加する。
+  sweepSignature       String?
+  completedSignature   String?
+  lastSweepCompletedAt DateTime? @db.Timestamptz(3)
 }
 
 model OperationCycle {

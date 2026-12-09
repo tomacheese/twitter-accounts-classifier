@@ -169,6 +169,11 @@ run_variant() {
         >/dev/null
     echo "baseline applied in a single transaction"
 
+    # incremental.sql は冪等であること (2 回流して成功する) を、ここで確かめる。
+    psql -X -q -v ON_ERROR_STOP=1 "$url" -f "$BASELINE_DIR/incremental.sql" >/dev/null
+    psql -X -q -v ON_ERROR_STOP=1 "$url" -f "$BASELINE_DIR/incremental.sql" >/dev/null
+    echo "incremental DDL applied twice"
+
     psql -X -q -v ON_ERROR_STOP=1 -v "tweet_variant=$variant" "$url" -f "$BASELINE_DIR/verify-schema.sql" | grep passed
     psql -X -q -v ON_ERROR_STOP=1 "$url" -f "$BASELINE_DIR/verify-behavior.sql" | grep passed
 

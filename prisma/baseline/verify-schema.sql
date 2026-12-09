@@ -294,6 +294,22 @@ SELECT pg_temp.expect(
   'hot columns must live in AccountCrawlState'
 );
 
+-- incremental.sql が作るインデックスと列が、有効な状態で存在する。
+SELECT pg_temp.expect(
+  (SELECT i.indisvalid AND pg_get_indexdef(i.indexrelid) ~ '\("lastCrawledAt" DESC, "accountId" DESC\)$'
+   FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+   WHERE c.relname = 'AccountCrawlState_lastCrawledAt_accountId_idx' AND i.indrelid = '"AccountCrawlState"'::regclass),
+  'AccountCrawlState_lastCrawledAt_accountId_idx must exist, be valid, and order by lastCrawledAt DESC, accountId DESC'
+);
+SELECT pg_temp.expect(
+  (SELECT array_agg(column_name::text || ':' || data_type || ':' || is_nullable ORDER BY column_name)
+   FROM information_schema.columns
+   WHERE table_schema = 'public' AND table_name = 'RelabelScanCursor'
+     AND column_name IN ('sweepSignature', 'completedSignature', 'lastSweepCompletedAt'))
+  = ARRAY['completedSignature:text:YES', 'lastSweepCompletedAt:timestamp with time zone:YES', 'sweepSignature:text:YES'],
+  'RelabelScanCursor sweep columns must be nullable text / timestamptz'
+);
+
 -- 10. 大きい表の列は、8B 境界、4B、2B、1B、可変長の順に並ぶ。
 SELECT pg_temp.expect(
   NOT EXISTS (
