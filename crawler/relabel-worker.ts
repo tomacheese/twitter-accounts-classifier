@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { hostname } from 'node:os'
+import { setTimeout as delay } from 'node:timers/promises'
 import { Logger } from '@book000/node-utils'
 import type { AnalysisWorkItem, PrismaClient, Tweet } from './generated/prisma'
 import type { AccountWithCrawlState } from './db/account-repository'
@@ -59,6 +60,7 @@ import {
 import {
   getRelabelerFullSweepIntervalHours,
   getRelabelerIndexMaxAgeSeconds,
+  getRelabelerIntervalSeconds,
   getRelabelerLabelLookupChunkSize,
   getRelabelerOrphanRecoveryBatchSize,
   getRelabelerProducerBatchSize,
@@ -513,23 +515,45 @@ export interface RelabelWorkerContext {
   sweepState: SweepState
   /** 返信・bio・自己返信プロモーションのインデックスを、先頭行が動かない間は再利用するキャッシュ。 */
   indexCache: RelabelIndexCache
+  registry: LabelRuleRegistry
+  labelDefinitionIds: Map<string, number>
+  /** 直近の orphan recovery の実行時刻 (ミリ秒)。未実行なら null。 */
+  lastOrphanRecoveryAtMs: number | null
+  /** 何も処理しなかったサイクルの数と、その集計を数え始めた時刻 (ミリ秒)。 */
+  idleCycles: number
+  idleSummaryStartedAtMs: number
 }
+
+/** orphan recovery を実行する最短の間隔。アイドル時の DB 文を増やさないためのもの。 */
+const ORPHAN_RECOVERY_MIN_INTERVAL_MS = 60 * 1000
+/** 何も処理しなかったサイクルの集計ログを出す間隔。 */
+const IDLE_SUMMARY_INTERVAL_MS = 60 * 60 * 1000
 
 /**
  * 常駐ワーカーがサイクル間で持ち回る状態を作る。
+ * ルール集合はプロセス内で不変なので、ラベル定義の確定はここで 1 回だけ行う。
  * @param prisma - Prisma クライアント
  */
 export async function createRelabelWorkerContext(
   prisma: PrismaClient,
 ): Promise<RelabelWorkerContext> {
+  const registry = new LabelRuleRegistry()
+  for (const rule of ALL_LABEL_RULES) registry.register(rule)
+  const labelDefinitionIds = await ensureLabelDefinitionsForRules(prisma, registry.getAll())
   return {
     sweepState: await loadSweepState(prisma),
     indexCache: new RelabelIndexCache(getRelabelerIndexMaxAgeSeconds() * 1000),
+    registry,
+    labelDefinitionIds,
+    lastOrphanRecoveryAtMs: null,
+    idleCycles: 0,
+    idleSummaryStartedAtMs: Date.now(),
   }
 }
 
 interface SweepStepResult {
   ran: boolean
+  completed: boolean
   scanned: number
   requested: number
 }
@@ -538,18 +562,14 @@ interface SweepStepResult {
  * ルール版の変更・安全網の時間経過・進行中のスイープのいずれかがあるときだけ、1 バッチ分走査する。
  * @param prisma - Prisma クライアント
  * @param context - スイープ状態を持つコンテキスト。状態はここで更新する
- * @param options - 評価対象ルールと 1 回あたりの scan 件数
+ * @param batchSize - 1 回あたりの scan 件数
  */
 async function runSweepStep(
   prisma: PrismaClient,
   context: RelabelWorkerContext,
-  options: {
-    registry: LabelRuleRegistry
-    labelDefinitionIds: Map<string, number>
-    batchSize: number
-  },
+  batchSize: number,
 ): Promise<SweepStepResult> {
-  const signature = computeRulesetSignature(options.registry.getAll())
+  const signature = computeRulesetSignature(context.registry.getAll())
   const now = new Date()
   const decision = decideSweep(
     context.sweepState,
@@ -557,15 +577,15 @@ async function runSweepStep(
     now,
     getRelabelerFullSweepIntervalHours(),
   )
-  if (decision === 'none') return { ran: false, scanned: 0, requested: 0 }
+  if (decision === 'none') return { ran: false, completed: false, scanned: 0, requested: 0 }
   if (decision === 'start') {
     context.sweepState = await startSweep(prisma, signature, context.sweepState)
   }
 
   const result = await scanForStaleAccounts(prisma, {
-    registry: options.registry,
-    labelDefinitionIds: options.labelDefinitionIds,
-    batchSize: options.batchSize,
+    registry: context.registry,
+    labelDefinitionIds: context.labelDefinitionIds,
+    batchSize,
     startAfterId: context.sweepState.lastScannedAccountId,
     persistCursor: true,
   })
@@ -573,44 +593,32 @@ async function runSweepStep(
   if (result.reachedEnd) {
     context.sweepState = await completeSweep(prisma, signature, now, context.sweepState)
   }
-  return { ran: true, scanned: result.scanned, requested: result.requested }
+  return {
+    ran: true,
+    completed: result.reachedEnd,
+    scanned: result.scanned,
+    requested: result.requested,
+  }
 }
 
 /**
- * 1 cycle 分の producer (incremental scan) + worker (peek → bounded index 構築 → chunk 単位の claim/evaluate) を実行する。
- * DB クライアントの確保・解放を呼び出し元の runRelabelWorkerCycle に委ねているのは、
- * テストで prisma を差し替えられるようにするため。
- * @param prisma - Prisma クライアント
+ * lease 失効後に complete も新しい request も来ず取り残された行を、claim 候補を確定する前に回収する。
+ * あくまで補助的な self-heal であり、この処理固有の失敗 (SQL timeout 等) で
+ * 通常の claimable drain まで止めないよう、例外は握りつぶして続行する。
+ * 前回の実行から ORPHAN_RECOVERY_MIN_INTERVAL_MS が経っていなければ何もしない。
  */
-export async function runRelabelWorkerCycleOnce(
+async function recoverOrphansIfDue(
   prisma: PrismaClient,
-  context?: RelabelWorkerContext,
+  context: RelabelWorkerContext,
 ): Promise<void> {
-  const storageStatus = await checkRelabelStorageCircuitBreaker(prisma)
-  if (storageStatus.status === 'blocked') {
-    logger.warn(
-      `Relabel cycle skipped: storage circuit breaker is blocked (availableGib=${String(storageStatus.availableGib)}, usedPercent=${String(storageStatus.usedPercent)})`,
-    )
+  const nowMs = Date.now()
+  if (
+    context.lastOrphanRecoveryAtMs !== null &&
+    nowMs - context.lastOrphanRecoveryAtMs < ORPHAN_RECOVERY_MIN_INTERVAL_MS
+  ) {
     return
   }
-  if (storageStatus.status === 'warning') {
-    logger.warn(
-      `Relabel storage circuit breaker is in warning (availableGib=${String(storageStatus.availableGib)}, usedPercent=${String(storageStatus.usedPercent)}), continuing`,
-    )
-  }
-
-  const registry = new LabelRuleRegistry()
-  for (const rule of ALL_LABEL_RULES) registry.register(rule)
-  const labelDefinitionIds = await ensureLabelDefinitionsForRules(prisma, registry.getAll())
-
-  const leaseOwner = `${hostname()}-${process.pid}-${randomUUID()}`
-  const concurrency = getRelabelerWorkerConcurrency()
-  const totalLimit = getRelabelerWorkerBatchSize() * concurrency
-
-  // lease 失効後に complete も新しい request も来ず取り残された行を、claim 候補を確定する前に回収する。
-  // ここで queued に戻った行は同じ cycle の peek からすぐ拾える。
-  // あくまで補助的な self-heal であり、この処理固有の失敗 (SQL timeout 等) で
-  // 通常の claimable drain まで止めないよう、例外は握りつぶして続行する。
+  context.lastOrphanRecoveryAtMs = nowMs
   try {
     const recovered = await recoverExhaustedExpiredWorkItems(prisma, {
       kind: ACCOUNT_RELABEL_KIND,
@@ -625,26 +633,125 @@ export async function runRelabelWorkerCycleOnce(
     logger.error('Relabel orphan recovery failed, continuing with normal drain', error as Error)
     captureException(error, { source: 'relabel-worker.recoverExhaustedExpiredWorkItems' })
   }
+}
 
-  const workerContext = context ?? (await createRelabelWorkerContext(prisma))
-  let candidates = await peekAccountRelabelCandidates(prisma, { limit: totalLimit })
-  if (candidates.length < totalLimit) {
-    const sweep = await runSweepStep(prisma, workerContext, {
-      registry,
-      labelDefinitionIds,
-      batchSize: getRelabelerProducerBatchSize(),
-    })
-    if (sweep.ran) {
-      logger.info(`Relabel scan: ${sweep.scanned} accounts scanned, ${sweep.requested} requested`)
-      candidates = await peekAccountRelabelCandidates(prisma, { limit: totalLimit })
-    }
-  } else {
-    logger.info(`Relabel scan: skipped because ${candidates.length} drain candidates are ready`)
+export interface RelabelCycleResult {
+  claimed: number
+  succeeded: number
+  sweepRan: boolean
+}
+
+export interface RelabelCycleMetrics {
+  scanned: number
+  requested: number
+  sweep: 'none' | 'running' | 'completed'
+  candidates: number
+  claimed: number
+  succeeded: number
+  indexCache: 'none' | 'hit' | 'miss'
+  indexBuildMs: number
+  drainMs: number
+  queueDelayMs: number
+  reflectDelayMs: number
+}
+
+export function formatCycleLog(metrics: RelabelCycleMetrics): string {
+  const perItemMs = metrics.claimed > 0 ? Math.round(metrics.drainMs / metrics.claimed) : 0
+  return [
+    'Relabel cycle:',
+    `scanned=${String(metrics.scanned)}`,
+    `requested=${String(metrics.requested)}`,
+    `sweep=${metrics.sweep}`,
+    `candidates=${String(metrics.candidates)}`,
+    `claimed=${String(metrics.claimed)}`,
+    `succeeded=${String(metrics.succeeded)}`,
+    `indexCache=${metrics.indexCache}`,
+    `indexBuildMs=${String(metrics.indexBuildMs)}`,
+    `drainMs=${String(metrics.drainMs)}`,
+    `perItemMs=${String(perItemMs)}`,
+    `queueDelayMs=${String(metrics.queueDelayMs)}`,
+    `reflectDelayMs=${String(metrics.reflectDelayMs)}`,
+  ].join(' ')
+}
+
+/**
+ * 何も処理しなかったサイクルを数え、一定間隔ごとに集計だけをログに出す。
+ * アイドル時の 1 秒ごとのログで、ログ量が処理量ではなくサイクル数に比例するのを避ける。
+ */
+function recordIdleCycle(context: RelabelWorkerContext): void {
+  context.idleCycles += 1
+  const nowMs = Date.now()
+  if (nowMs - context.idleSummaryStartedAtMs < IDLE_SUMMARY_INTERVAL_MS) return
+  logger.info(`Relabel idle: ${String(context.idleCycles)} cycles without work in the last hour`)
+  context.idleCycles = 0
+  context.idleSummaryStartedAtMs = nowMs
+}
+
+/**
+ * 1 cycle 分の producer (必要なときだけの全件スイープ) + worker (peek → インデックスの構築または再利用 → chunk 単位の claim/evaluate) を実行する。
+ * DB クライアントの確保・解放を呼び出し元に委ねているのは、
+ * テストで prisma を差し替えられるようにするため。
+ * @param prisma - Prisma クライアント
+ * @param context - サイクル間で持ち回る状態。省略すると、この呼び出し限りの状態を新しく作る
+ * @returns claim できた件数・成功した件数・スイープの走査を行ったか
+ */
+export async function runRelabelWorkerCycleOnce(
+  prisma: PrismaClient,
+  context?: RelabelWorkerContext,
+): Promise<RelabelCycleResult> {
+  const storageStatus = await checkRelabelStorageCircuitBreaker(prisma)
+  if (storageStatus.status === 'blocked') {
+    logger.warn(
+      `Relabel cycle skipped: storage circuit breaker is blocked (availableGib=${String(storageStatus.availableGib)}, usedPercent=${String(storageStatus.usedPercent)})`,
+    )
+    return { claimed: 0, succeeded: 0, sweepRan: false }
+  }
+  if (storageStatus.status === 'warning') {
+    logger.warn(
+      `Relabel storage circuit breaker is in warning (availableGib=${String(storageStatus.availableGib)}, usedPercent=${String(storageStatus.usedPercent)}), continuing`,
+    )
   }
 
+  const workerContext = context ?? (await createRelabelWorkerContext(prisma))
+  const leaseOwner = `${hostname()}-${process.pid}-${randomUUID()}`
+  const concurrency = getRelabelerWorkerConcurrency()
+  const totalLimit = getRelabelerWorkerBatchSize() * concurrency
+
+  await recoverOrphansIfDue(prisma, workerContext)
+
+  const metrics: RelabelCycleMetrics = {
+    scanned: 0,
+    requested: 0,
+    sweep: 'none',
+    candidates: 0,
+    claimed: 0,
+    succeeded: 0,
+    indexCache: 'none',
+    indexBuildMs: 0,
+    drainMs: 0,
+    queueDelayMs: 0,
+    reflectDelayMs: 0,
+  }
+
+  let candidates = await peekAccountRelabelCandidates(prisma, { limit: totalLimit })
+  if (candidates.length < totalLimit) {
+    const sweep = await runSweepStep(prisma, workerContext, getRelabelerProducerBatchSize())
+    if (sweep.ran) {
+      metrics.scanned = sweep.scanned
+      metrics.requested = sweep.requested
+      metrics.sweep = sweep.completed ? 'completed' : 'running'
+      candidates = await peekAccountRelabelCandidates(prisma, { limit: totalLimit })
+    }
+  }
+  metrics.candidates = candidates.length
+
   if (candidates.length === 0) {
-    logger.info('Relabel drain: 0 candidates, skipping index construction')
-    return
+    if (metrics.sweep === 'none') {
+      recordIdleCycle(workerContext)
+    } else {
+      logger.info(formatCycleLog(metrics))
+    }
+    return { claimed: 0, succeeded: 0, sweepRan: metrics.sweep !== 'none' }
   }
 
   const candidateWorkItemIds = candidates.map((candidate) => candidate.id)
@@ -660,15 +767,11 @@ export async function runRelabelWorkerCycleOnce(
   }
   const { duplicateReplyIndex, bioDuplicateIndex, selfReplyPromoIndex, replyHijackIndex } =
     indexResult.indexes
-  logger.info(
-    indexResult.hit
-      ? 'Relabel index: reused'
-      : `Relabel index: rebuilt in ${String(indexResult.buildMs)} ms`,
-  )
+  metrics.indexCache = indexResult.hit ? 'hit' : 'miss'
+  metrics.indexBuildMs = indexResult.buildMs
 
   const chunkSize = getRelabelerWorkerChunkSize()
-  let totalClaimed = 0
-  let totalSucceeded = 0
+  const drainStartedAtMs = Date.now()
   try {
     for (let i = 0; i < candidateWorkItemIds.length; i += chunkSize) {
       const idsChunk = candidateWorkItemIds.slice(i, i + chunkSize)
@@ -678,11 +781,15 @@ export async function runRelabelWorkerCycleOnce(
         // 除外分を候補外の WorkItem で補充することはせず、次 cycle の scan/peek に委ねる。
         claimedChunk = await claimAccountRelabelBatchByIds(prisma, { ids: idsChunk, leaseOwner })
         if (claimedChunk.length === 0) continue
-        totalClaimed += claimedChunk.length
+        metrics.claimed += claimedChunk.length
+        const oldestAvailableAtMs = Math.min(
+          ...claimedChunk.map((item) => item.availableAt.getTime()),
+        )
+        metrics.queueDelayMs = Math.max(metrics.queueDelayMs, Date.now() - oldestAvailableAtMs)
 
         const evaluateResult = await evaluateAccountRelabelItems(prisma, claimedChunk, {
-          registry,
-          labelDefinitionIds,
+          registry: workerContext.registry,
+          labelDefinitionIds: workerContext.labelDefinitionIds,
           duplicateReplyIndex,
           bioDuplicateIndex,
           selfReplyPromoIndex,
@@ -690,12 +797,13 @@ export async function runRelabelWorkerCycleOnce(
           concurrency,
           leaseOwner,
         })
-        totalSucceeded += evaluateResult.succeeded
+        metrics.succeeded += evaluateResult.succeeded
+        metrics.reflectDelayMs = Math.max(metrics.reflectDelayMs, Date.now() - oldestAvailableAtMs)
       } catch (error) {
         // 取り残されるのはこの chunk の claim 済み item だけであり、既に complete 済みの
         // 前段の chunk は影響を受けない。claim 自体が失敗した場合は何も lease されていない。
         logger.error(
-          `Relabel drain failed in a chunk (claimed so far: ${totalClaimed}, succeeded so far: ${totalSucceeded})`,
+          `Relabel drain failed in a chunk (claimed so far: ${metrics.claimed}, succeeded so far: ${metrics.succeeded})`,
           error as Error,
         )
         captureException(error, { source: 'relabel-worker.runRelabelWorkerCycleOnce' })
@@ -715,31 +823,97 @@ export async function runRelabelWorkerCycleOnce(
       }
     }
   } finally {
-    logger.info(`Relabel drain: ${totalClaimed} claimed, ${totalSucceeded} succeeded`)
+    metrics.drainMs = Date.now() - drainStartedAtMs
+    logger.info(formatCycleLog(metrics))
+  }
+  return {
+    claimed: metrics.claimed,
+    succeeded: metrics.succeeded,
+    sweepRan: metrics.sweep !== 'none',
   }
 }
 
+export interface RelabelWorkerLoopOptions {
+  /** 処理するものがなかったとき・失敗したときに、次のサイクルまで待つ時間 (ミリ秒)。 */
+  intervalMs: number
+  /** 中断されたら、実行中のサイクルを終えてからループを抜ける。 */
+  signal: AbortSignal
+}
+
+export interface RelabelWorkerLoopDeps {
+  createContext: (prisma: PrismaClient) => Promise<RelabelWorkerContext>
+  runCycle: (prisma: PrismaClient, context: RelabelWorkerContext) => Promise<RelabelCycleResult>
+  sleep: (ms: number, signal: AbortSignal) => Promise<void>
+}
+
+/** 経過時間か中断のどちらか早いほうで解決する。停止の要求が待ち時間の分だけ遅れないようにする。 */
+async function sleepUnlessAborted(ms: number, signal: AbortSignal): Promise<void> {
+  // 中断は AbortError での拒否になるが、停止を待つ側にとっては正常な解決である。
+  await delay(ms, undefined, { signal }).catch(() => undefined)
+}
+
+const DEFAULT_LOOP_DEPS: RelabelWorkerLoopDeps = {
+  createContext: createRelabelWorkerContext,
+  runCycle: runRelabelWorkerCycleOnce,
+  sleep: sleepUnlessAborted,
+}
+
 /**
- * relabeler-entrypoint.sh のループから毎周期呼ばれる 1 サイクル分の実行。
- * DB クライアントの確保・解放を担い、実処理は runRelabelWorkerCycleOnce に委譲する。
+ * relabel のサイクルを、停止の要求があるまで回し続ける。
+ * 成功が 1 件以上あれば待たずに次へ進み、それ以外 (アイドル・成功 0・例外) は待ってから次へ進む。
+ * 例外は記録して続行する。コンテキストの作成に失敗した場合も、待って作り直す。
+ * @param prisma - Prisma クライアント
+ * @param options - 待ち時間と中断のシグナル
+ * @param deps - テストで差し替えるための依存
  */
-async function runRelabelWorkerCycle(): Promise<void> {
+export async function runRelabelWorkerLoop(
+  prisma: PrismaClient,
+  options: RelabelWorkerLoopOptions,
+  deps?: RelabelWorkerLoopDeps,
+): Promise<void> {
+  const { createContext, runCycle, sleep } = deps ?? DEFAULT_LOOP_DEPS
+  let context: RelabelWorkerContext | undefined
+  while (!options.signal.aborted) {
+    let didWork = false
+    try {
+      context ??= await createContext(prisma)
+      const result = await runCycle(prisma, context)
+      didWork = result.succeeded > 0
+    } catch (error) {
+      logger.error('Relabel worker cycle failed', error as Error)
+      captureException(error, { source: 'relabel-worker.runRelabelWorkerLoop' })
+    }
+    if (!didWork) await sleep(options.intervalMs, options.signal)
+  }
+}
+
+async function main(): Promise<void> {
+  const controller = new AbortController()
+  const stop = () => {
+    logger.info('Relabel worker received a stop signal, finishing the current cycle')
+    controller.abort()
+  }
+  process.on('SIGTERM', stop)
+  process.on('SIGINT', stop)
   const prisma = getPrismaClient()
   try {
-    await runRelabelWorkerCycleOnce(prisma)
+    await runRelabelWorkerLoop(prisma, {
+      intervalMs: getRelabelerIntervalSeconds() * 1000,
+      signal: controller.signal,
+    })
   } finally {
     await disconnectPrisma()
   }
 }
 
-// このモジュールを import しただけでは実際の cycle が走らないようにするガード。
+// このモジュールを import しただけでは実際のループが走らないようにするガード。
 // 直接実行 (`node dist/relabel-worker.js`)した場合のみ動作する。require/module は、
 // CommonJS を採用する本プロジェクトでこれを判定するのに適した手段である。
 // eslint-disable-next-line unicorn/prefer-module
 if (require.main === module) {
   initMonitoring()
-  runRelabelWorkerCycle().catch((error: unknown) => {
-    logger.error('Relabel worker cycle failed', error as Error)
+  main().catch((error: unknown) => {
+    logger.error('Relabel worker failed', error as Error)
     captureException(error)
     process.exitCode = 1
   })

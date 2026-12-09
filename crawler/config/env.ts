@@ -133,6 +133,15 @@ export function getRelabelerWorkerChunkSize(): number {
 }
 
 /**
+ * relabeler が処理するものがなかったとき・サイクルが失敗したときに、次のサイクルまで待つ時間 (秒)。
+ * 処理が進んでいる間は待たずに次のサイクルへ進む。
+ * @returns 待ち時間 (秒)。既定 30
+ */
+export function getRelabelerIntervalSeconds(): number {
+  return parsePositiveIntEnv('RELABELER_INTERVAL_SECONDS', 30)
+}
+
+/**
  * 前回の全件スイープの完了からこの時間が経つと、ルール版が変わっていなくても全件スイープをやり直す。
  * 要求の取りこぼしを修復するための安全網であり、通常の発見はイベント駆動とルール版の変更で足りる。
  * @returns 間隔 (時間)。既定 168
