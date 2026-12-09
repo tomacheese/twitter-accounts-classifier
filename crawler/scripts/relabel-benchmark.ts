@@ -1,5 +1,6 @@
 import type { PrismaClient } from '../generated/prisma'
 import { disconnectPrisma, getPrismaClient } from '../db/client'
+import { assertNotProductionDatabase } from './benchmark-guard'
 import { LabelRuleRegistry } from '../labels/registry'
 import { ALL_LABEL_RULES } from '../labels/all-rules'
 import { runRelabelBackfill } from '../relabel'
@@ -13,21 +14,6 @@ import {
 const SEED_ACCOUNT_COUNT = Number(process.env.BENCHMARK_ACCOUNT_COUNT ?? 2000)
 const FOLLOW_EDGES_PER_ACCOUNT = Number(process.env.BENCHMARK_FOLLOW_EDGES_PER_ACCOUNT ?? 20)
 const LABEL_TRUE_RATE = Number(process.env.BENCHMARK_LABEL_TRUE_RATE ?? 0.3)
-
-/**
- * 本番 DB への誤実行を防ぐガード。`bench-*` の架空アカウントを大量 INSERT するため、
- * `localhost`/`127.0.0.1` 以外への接続はデフォルトで拒否する。別ホストで実行する場合は
- * `BENCHMARK_ALLOW_NON_LOCALHOST=1` を明示指定する。
- * @param databaseUrl - 検証対象の `DATABASE_URL`
- */
-function assertNotProductionDatabase(databaseUrl: string | undefined): void {
-  if (process.env.BENCHMARK_ALLOW_NON_LOCALHOST === '1') return
-  const host = databaseUrl ? new URL(databaseUrl).hostname : ''
-  if (host === 'localhost' || host === '127.0.0.1') return
-  throw new Error(
-    `Refusing to run relabel-benchmark against DATABASE_URL host "${host}": this script writes synthetic bench-* accounts and must only target a disposable local Postgres. Set BENCHMARK_ALLOW_NON_LOCALHOST=1 to override.`,
-  )
-}
 
 // Account.id は bigint のため、ベンチマーク専用の架空 ID は数字のみで作る。
 const BENCH_ID_BASE = 7_000_000_000_000_000_000n
@@ -189,7 +175,7 @@ async function runWorkerDrainBenchmark(prisma: PrismaClient): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  assertNotProductionDatabase(process.env.DATABASE_URL)
+  assertNotProductionDatabase(process.env.DATABASE_URL, 'relabel-benchmark')
   const prisma = getPrismaClient()
   try {
     console.log(`Seeding ${SEED_ACCOUNT_COUNT} synthetic accounts...`)
@@ -233,8 +219,7 @@ main().catch((error: unknown) => {
 //
 // 1. compose.yaml の postgres はデフォルトでホストポートを公開しないため、
 //    `docker compose run --rm -p 5432:5432 postgres` などで一時的に公開する。
-// 2. DATABASE_URL=postgresql://crawler:crawler@localhost:5432/twitter_accounts_classifier \
-//      pnpm --filter crawler exec prisma migrate deploy --schema=../prisma/schema.prisma
+// 2. DATABASE_URL=<所有者の接続先> prisma/baseline/apply.sh でスキーマを作る (prisma migrate deploy は使わない)。
 // 3. アカウント作成 + backfill 計測のみの場合:
 //    DATABASE_URL=postgresql://crawler:crawler@localhost:5432/twitter_accounts_classifier \
 //      pnpm --filter crawler exec tsx scripts/relabel-benchmark.ts
