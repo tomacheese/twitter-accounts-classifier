@@ -87,3 +87,21 @@ export async function loadSelfReplyPromoCorpus(
 
   return { selfReplyCorpus, rootCorpus }
 }
+
+/**
+ * 自己返信コーパスの先頭行を、コーパスと同じ条件・並びで 1 件だけ読む。
+ * @param prisma - Prisma クライアント
+ * @param watermark - `loadSelfReplyPromoCorpus` に渡すものと同じ時刻
+ * @returns 先頭行を表す文字列。コーパスが空なら null
+ */
+export async function loadSelfReplyPromoCorpusHead(
+  prisma: PrismaClient,
+  watermark: Date,
+): Promise<string | null> {
+  const head = await prisma.tweet.findFirst({
+    where: { isReply: true, isAuthorReply: true, collectedAt: { lte: watermark } },
+    orderBy: [{ collectedAt: 'desc' }, { id: 'desc' }],
+    select: { id: true, collectedAt: true },
+  })
+  return head === null ? null : `${head.id}@${head.collectedAt.toISOString()}`
+}

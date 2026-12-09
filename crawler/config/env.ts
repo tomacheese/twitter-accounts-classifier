@@ -142,6 +142,15 @@ export function getRelabelerFullSweepIntervalHours(): number {
 }
 
 /**
+ * 構築済みの返信・bio・自己返信プロモーションのインデックスを再利用してよい最大の経過時間。
+ * コーパスの先頭行が動かない限り再利用するが、先頭行を動かさない内容変更の反映が遅れる長さの上限でもある。
+ * @returns 最大保持秒数。既定 300
+ */
+export function getRelabelerIndexMaxAgeSeconds(): number {
+  return parsePositiveIntEnv('RELABELER_INDEX_MAX_AGE_SECONDS', 300)
+}
+
+/**
  * scanForStaleAccounts が AccountLabelState を lookup する際の1回あたりの account 件数。
  */
 export function getRelabelerLabelLookupChunkSize(): number {

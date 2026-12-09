@@ -26,10 +26,7 @@ import {
   type AccountLabelSnapshot,
 } from './db/label-repository'
 import { CRAWL_LIMITS } from './config/crawl-limits'
-import { loadReplyCorpus } from './db/reply-corpus'
-import { loadBioCorpus } from './db/bio-corpus'
-import { loadSelfReplyPromoCorpus } from './db/self-reply-promo-corpus'
-import { buildSelfReplyPromoIndex } from './labels/self-reply-promo-index'
+import type { buildSelfReplyPromoIndex } from './labels/self-reply-promo-index'
 import {
   upsertReplyHijackEvidence,
   type ReplyHijackEvidenceInput,
@@ -40,9 +37,7 @@ import {
   findTweetContextsByIds,
 } from './db/tweet-repository'
 import { PROMOTED_RECENT_WINDOW_DAYS } from './labels/rules/ad-promoted'
-import { buildDuplicateReplyIndex as buildDuplicateReplyIndexImpl } from './labels/duplicate-reply-index'
-import { buildBioDuplicateIndex } from './labels/bio-duplicate-index'
-import { buildReplyHijackIndex as buildReplyHijackIndexImpl } from './labels/reply-hijack-index'
+import type { buildBioDuplicateIndex } from './labels/bio-duplicate-index'
 import {
   loadFollowChurnObservationsForAccounts,
   FOLLOW_CHURN_OBSERVATION_WINDOW_DAYS,
@@ -52,6 +47,7 @@ import { ALL_LABEL_RULES } from './labels/all-rules'
 import { getPrismaClient, disconnectPrisma } from './db/client'
 import { initMonitoring, captureException } from './monitoring/sentry'
 import { checkRelabelStorageCircuitBreaker } from './relabel-storage-circuit-breaker'
+import { RelabelIndexCache, type RelabelIndexResult } from './relabel-index-cache'
 import {
   completeSweep,
   computeRulesetSignature,
@@ -62,6 +58,7 @@ import {
 } from './relabel-sweep-state'
 import {
   getRelabelerFullSweepIntervalHours,
+  getRelabelerIndexMaxAgeSeconds,
   getRelabelerLabelLookupChunkSize,
   getRelabelerOrphanRecoveryBatchSize,
   getRelabelerProducerBatchSize,
@@ -514,6 +511,8 @@ export async function scanForStaleAccounts(
 export interface RelabelWorkerContext {
   /** 起動時に読み、スイープの開始・完了のたびに更新するメモリ内のスイープ状態。 */
   sweepState: SweepState
+  /** 返信・bio・自己返信プロモーションのインデックスを、先頭行が動かない間は再利用するキャッシュ。 */
+  indexCache: RelabelIndexCache
 }
 
 /**
@@ -523,7 +522,10 @@ export interface RelabelWorkerContext {
 export async function createRelabelWorkerContext(
   prisma: PrismaClient,
 ): Promise<RelabelWorkerContext> {
-  return { sweepState: await loadSweepState(prisma) }
+  return {
+    sweepState: await loadSweepState(prisma),
+    indexCache: new RelabelIndexCache(getRelabelerIndexMaxAgeSeconds() * 1000),
+  }
 }
 
 interface SweepStepResult {
@@ -647,28 +649,22 @@ export async function runRelabelWorkerCycleOnce(
 
   const candidateWorkItemIds = candidates.map((candidate) => candidate.id)
 
-  let duplicateReplyIndex: ReturnType<typeof buildDuplicateReplyIndex>
-  let bioDuplicateIndex: ReturnType<typeof buildBioDuplicateIndex>
-  let selfReplyPromoIndex: ReturnType<typeof buildSelfReplyPromoIndex>
-  let replyHijackIndex: ReturnType<typeof buildReplyHijackIndex>
+  let indexResult: RelabelIndexResult
   try {
-    // CrawlRun に紐づかないため、既存の全件対象の挙動を維持するよう現在時刻を watermark として渡す。
-    const replyCorpus = await loadReplyCorpus(prisma, new Date())
-    duplicateReplyIndex = buildDuplicateReplyIndexImpl(replyCorpus)
-    replyHijackIndex = buildReplyHijackIndexImpl(replyCorpus)
-    const bioCorpus = await loadBioCorpus(prisma, new Date())
-    bioDuplicateIndex = buildBioDuplicateIndex(bioCorpus)
-    const selfReplyPromoCorpus = await loadSelfReplyPromoCorpus(prisma, new Date())
-    selfReplyPromoIndex = buildSelfReplyPromoIndex(
-      selfReplyPromoCorpus.selfReplyCorpus,
-      selfReplyPromoCorpus.rootCorpus,
-    )
+    indexResult = await workerContext.indexCache.get(prisma)
   } catch (error) {
     // この時点ではまだ何も claim していないため、lease されたまま残る WorkItem は 0 件のまま失敗する。
     logger.error('Relabel drain failed before any claim (index construction)', error as Error)
     captureException(error, { source: 'relabel-worker.runRelabelWorkerCycleOnce' })
     throw error
   }
+  const { duplicateReplyIndex, bioDuplicateIndex, selfReplyPromoIndex, replyHijackIndex } =
+    indexResult.indexes
+  logger.info(
+    indexResult.hit
+      ? 'Relabel index: reused'
+      : `Relabel index: rebuilt in ${String(indexResult.buildMs)} ms`,
+  )
 
   const chunkSize = getRelabelerWorkerChunkSize()
   let totalClaimed = 0

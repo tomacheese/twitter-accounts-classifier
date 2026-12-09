@@ -1239,6 +1239,10 @@ function setupSweepCycle(state: SweepState) {
 describe('runRelabelWorkerCycleOnce', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
+    // インデックスの再利用可否を判定する先頭行の読み取りは、個別のテストで上書きしない限り空のコーパスの前提にする。
+    vi.spyOn(replyCorpusModule, 'loadReplyCorpusHead').mockResolvedValue(null)
+    vi.spyOn(bioCorpusModule, 'loadBioCorpusHead').mockResolvedValue(null)
+    vi.spyOn(selfReplyPromoCorpusModule, 'loadSelfReplyPromoCorpusHead').mockResolvedValue(null)
     vi.spyOn(labelRepository, 'loadAccountLabelStates').mockImplementation((_prisma, accountIds) =>
       Promise.resolve(new Map(accountIds.map((accountId) => [accountId, emptyLabelState(0)]))),
     )
