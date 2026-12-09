@@ -133,6 +133,15 @@ export function getRelabelerWorkerChunkSize(): number {
 }
 
 /**
+ * 前回の全件スイープの完了からこの時間が経つと、ルール版が変わっていなくても全件スイープをやり直す。
+ * 要求の取りこぼしを修復するための安全網であり、通常の発見はイベント駆動とルール版の変更で足りる。
+ * @returns 間隔 (時間)。既定 168
+ */
+export function getRelabelerFullSweepIntervalHours(): number {
+  return parsePositiveIntEnv('RELABELER_FULL_SWEEP_INTERVAL_HOURS', 168)
+}
+
+/**
  * scanForStaleAccounts が AccountLabelState を lookup する際の1回あたりの account 件数。
  */
 export function getRelabelerLabelLookupChunkSize(): number {

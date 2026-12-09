@@ -53,6 +53,15 @@ import { getPrismaClient, disconnectPrisma } from './db/client'
 import { initMonitoring, captureException } from './monitoring/sentry'
 import { checkRelabelStorageCircuitBreaker } from './relabel-storage-circuit-breaker'
 import {
+  completeSweep,
+  computeRulesetSignature,
+  decideSweep,
+  loadSweepState,
+  startSweep,
+  type SweepState,
+} from './relabel-sweep-state'
+import {
+  getRelabelerFullSweepIntervalHours,
   getRelabelerLabelLookupChunkSize,
   getRelabelerOrphanRecoveryBatchSize,
   getRelabelerProducerBatchSize,
@@ -427,54 +436,50 @@ export interface ScanForStaleAccountsOptions {
   registry: LabelRuleRegistry
   labelDefinitionIds: Map<string, number>
   batchSize: number
+  /** この id の次の account から走査する。null なら先頭から走査する。 */
+  startAfterId: string | null
+  /** true のとき、走査した位置を RelabelScanCursor に書く。手動 CLI は書かない。 */
+  persistCursor: boolean
 }
 
 export interface ScanForStaleAccountsResult {
   scanned: number
   requested: number
-  /** カーソルがテーブル終端に達し、先頭へ巻き戻して scan したか。 */
-  wrapped: boolean
+  /** 走査対象がなくなった (空のページを読んだ) か。 */
+  reachedEnd: boolean
+  /** 次の走査の startAfterId に渡す、最後に走査した account の id。 */
+  lastScannedId: string | null
 }
 
 const SCAN_CURSOR_ID = 'singleton'
 
 /**
- * RelabelScanCursor の位置から id 昇順で bounded 件数だけ Account を scan し、
+ * startAfterId の次から id 昇順で bounded 件数だけ Account を scan し、
  * ruleVersion が古い (account, rule) を持つ account に account_relabel を要求する。
- * テーブル終端に達したら次回呼び出しのために先頭へ巻き戻す。
+ * 走査位置は呼び出し側が持ち、この関数は読まない。
  * @param prisma - Prisma クライアント
- * @param options - 評価対象ルールと 1 回あたりの scan 件数
- * @returns scan した件数と account_relabel を要求した件数
+ * @param options - 評価対象ルール・1 回あたりの scan 件数・走査の開始位置
+ * @returns scan した件数と account_relabel を要求した件数、終端に達したか、最後に走査した id
  */
 export async function scanForStaleAccounts(
   prisma: PrismaClient,
   options: ScanForStaleAccountsOptions,
 ): Promise<ScanForStaleAccountsResult> {
-  const cursor = await prisma.relabelScanCursor.findUnique({ where: { id: SCAN_CURSOR_ID } })
   const accounts: StaleAccountRow[] = await prisma.account.findMany({
     select: { id: true },
     orderBy: { id: 'asc' },
     take: options.batchSize,
-    ...(cursor?.lastScannedAccountId
-      ? { skip: 1, cursor: { id: cursor.lastScannedAccountId } }
-      : {}),
+    ...(options.startAfterId === null ? {} : { skip: 1, cursor: { id: options.startAfterId } }),
   })
 
-  const wrapped = accounts.length === 0
-  const targets = wrapped
-    ? await prisma.account.findMany({
-        select: { id: true },
-        orderBy: { id: 'asc' },
-        take: options.batchSize,
-      })
-    : accounts
-
-  if (targets.length === 0) return { scanned: 0, requested: 0, wrapped: false }
+  if (accounts.length === 0) {
+    return { scanned: 0, requested: 0, reachedEnd: true, lastScannedId: options.startAfterId }
+  }
 
   // excludeFromStaleScan なルールは、version 変更だけで account を stale 扱いにしない。
   // crawl 時・account 変更時の通常評価はこの絞り込みと無関係にこのルールも含めて評価される。
   const rules = options.registry.getAll().filter((rule) => !rule.excludeFromStaleScan)
-  const accountIds = targets.map((account) => account.id)
+  const accountIds = accounts.map((account) => account.id)
   const staleRules = rules.flatMap((rule) => {
     const labelDefinitionId = options.labelDefinitionIds.get(rule.key)
     return labelDefinitionId === undefined ? [] : [{ labelDefinitionId, ruleVersion: rule.version }]
@@ -489,13 +494,84 @@ export async function scanForStaleAccounts(
   }
   await requestAccountRelabelBulk(prisma, staleAccountIds)
 
-  await prisma.relabelScanCursor.upsert({
-    where: { id: SCAN_CURSOR_ID },
-    create: { id: SCAN_CURSOR_ID, lastScannedAccountId: accountIds.at(-1) },
-    update: { lastScannedAccountId: accountIds.at(-1) },
-  })
+  const lastScannedId = accountIds.at(-1) ?? options.startAfterId
+  if (options.persistCursor) {
+    await prisma.relabelScanCursor.upsert({
+      where: { id: SCAN_CURSOR_ID },
+      create: { id: SCAN_CURSOR_ID, lastScannedAccountId: lastScannedId },
+      update: { lastScannedAccountId: lastScannedId },
+    })
+  }
 
-  return { scanned: targets.length, requested: staleAccountIds.length, wrapped }
+  return {
+    scanned: accounts.length,
+    requested: staleAccountIds.length,
+    reachedEnd: false,
+    lastScannedId,
+  }
+}
+
+export interface RelabelWorkerContext {
+  /** 起動時に読み、スイープの開始・完了のたびに更新するメモリ内のスイープ状態。 */
+  sweepState: SweepState
+}
+
+/**
+ * 常駐ワーカーがサイクル間で持ち回る状態を作る。
+ * @param prisma - Prisma クライアント
+ */
+export async function createRelabelWorkerContext(
+  prisma: PrismaClient,
+): Promise<RelabelWorkerContext> {
+  return { sweepState: await loadSweepState(prisma) }
+}
+
+interface SweepStepResult {
+  ran: boolean
+  scanned: number
+  requested: number
+}
+
+/**
+ * ルール版の変更・安全網の時間経過・進行中のスイープのいずれかがあるときだけ、1 バッチ分走査する。
+ * @param prisma - Prisma クライアント
+ * @param context - スイープ状態を持つコンテキスト。状態はここで更新する
+ * @param options - 評価対象ルールと 1 回あたりの scan 件数
+ */
+async function runSweepStep(
+  prisma: PrismaClient,
+  context: RelabelWorkerContext,
+  options: {
+    registry: LabelRuleRegistry
+    labelDefinitionIds: Map<string, number>
+    batchSize: number
+  },
+): Promise<SweepStepResult> {
+  const signature = computeRulesetSignature(options.registry.getAll())
+  const now = new Date()
+  const decision = decideSweep(
+    context.sweepState,
+    signature,
+    now,
+    getRelabelerFullSweepIntervalHours(),
+  )
+  if (decision === 'none') return { ran: false, scanned: 0, requested: 0 }
+  if (decision === 'start') {
+    context.sweepState = await startSweep(prisma, signature, context.sweepState)
+  }
+
+  const result = await scanForStaleAccounts(prisma, {
+    registry: options.registry,
+    labelDefinitionIds: options.labelDefinitionIds,
+    batchSize: options.batchSize,
+    startAfterId: context.sweepState.lastScannedAccountId,
+    persistCursor: true,
+  })
+  context.sweepState = { ...context.sweepState, lastScannedAccountId: result.lastScannedId }
+  if (result.reachedEnd) {
+    context.sweepState = await completeSweep(prisma, signature, now, context.sweepState)
+  }
+  return { ran: true, scanned: result.scanned, requested: result.requested }
 }
 
 /**
@@ -504,7 +580,10 @@ export async function scanForStaleAccounts(
  * テストで prisma を差し替えられるようにするため。
  * @param prisma - Prisma クライアント
  */
-export async function runRelabelWorkerCycleOnce(prisma: PrismaClient): Promise<void> {
+export async function runRelabelWorkerCycleOnce(
+  prisma: PrismaClient,
+  context?: RelabelWorkerContext,
+): Promise<void> {
   const storageStatus = await checkRelabelStorageCircuitBreaker(prisma)
   if (storageStatus.status === 'blocked') {
     logger.warn(
@@ -545,17 +624,18 @@ export async function runRelabelWorkerCycleOnce(prisma: PrismaClient): Promise<v
     captureException(error, { source: 'relabel-worker.recoverExhaustedExpiredWorkItems' })
   }
 
+  const workerContext = context ?? (await createRelabelWorkerContext(prisma))
   let candidates = await peekAccountRelabelCandidates(prisma, { limit: totalLimit })
   if (candidates.length < totalLimit) {
-    const scanResult = await scanForStaleAccounts(prisma, {
+    const sweep = await runSweepStep(prisma, workerContext, {
       registry,
       labelDefinitionIds,
       batchSize: getRelabelerProducerBatchSize(),
     })
-    logger.info(
-      `Relabel scan: ${scanResult.scanned} accounts scanned, ${scanResult.requested} requested`,
-    )
-    candidates = await peekAccountRelabelCandidates(prisma, { limit: totalLimit })
+    if (sweep.ran) {
+      logger.info(`Relabel scan: ${sweep.scanned} accounts scanned, ${sweep.requested} requested`)
+      candidates = await peekAccountRelabelCandidates(prisma, { limit: totalLimit })
+    }
   } else {
     logger.info(`Relabel scan: skipped because ${candidates.length} drain candidates are ready`)
   }

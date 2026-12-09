@@ -12,7 +12,10 @@ import * as selfReplyPromoCorpusModule from './db/self-reply-promo-corpus'
 import * as evidenceRepository from './db/reply-hijack-evidence-repository'
 import * as circuitBreakerModule from './relabel-storage-circuit-breaker'
 import { replyHijackSwarmRule } from './labels/rules/reply-hijack-swarm'
+import { ALL_LABEL_RULES } from './labels/all-rules'
+import { computeRulesetSignature, type SweepState } from './relabel-sweep-state'
 import {
+  createRelabelWorkerContext,
   evaluateAccountRelabelItems,
   runRelabelWorkerCycleOnce,
   scanForStaleAccounts,
@@ -1046,6 +1049,8 @@ describe('scanForStaleAccounts', () => {
       registry,
       labelDefinitionIds: new Map([['test_rule', 1]]),
       batchSize: 500,
+      startAfterId: null,
+      persistCursor: false,
     })
 
     expect(result.scanned).toBe(2)
@@ -1056,7 +1061,8 @@ describe('scanForStaleAccounts', () => {
     )
     expect(requestSpy).toHaveBeenCalledWith(prisma, ['acct-1', 'acct-2'])
     expect(result.requested).toBe(2)
-    expect(result.wrapped).toBe(false)
+    expect(result.reachedEnd).toBe(false)
+    expect(result.lastScannedId).toBe('acct-2')
   })
 
   it('excludeFromStaleScan なルールの version 変更だけでは account を stale 扱いにしない', async () => {
@@ -1088,6 +1094,8 @@ describe('scanForStaleAccounts', () => {
       registry,
       labelDefinitionIds: new Map([['shadow_rule', 2]]),
       batchSize: 500,
+      startAfterId: null,
+      persistCursor: false,
     })
 
     expect(result.requested).toBe(0)
@@ -1125,10 +1133,71 @@ describe('scanForStaleAccounts', () => {
       registry,
       labelDefinitionIds: new Map([['test_rule', 1]]),
       batchSize: 500,
+      startAfterId: null,
+      persistCursor: false,
     })
 
     // chunk size 2 に対し 3 件の account なので chunk は [acct-1, acct-2] と [acct-3] の2つに分かれる。
     expect(staleSpy.mock.calls.map((call) => call[1])).toEqual([['acct-1', 'acct-2'], ['acct-3']])
+  })
+  it('startAfterId の次から走査し、persistCursor が true のときだけ位置を書く', async () => {
+    vi.spyOn(workItemRepository, 'requestAccountRelabelBulk').mockResolvedValue()
+    vi.spyOn(labelRepository, 'findAccountIdsWithStaleLabels').mockResolvedValue([])
+    const findMany = vi.fn().mockResolvedValue([{ id: 'acct-4' }, { id: 'acct-5' }])
+    const upsert = vi.fn().mockResolvedValue({})
+    const findUnique = vi.fn()
+    const prisma = {
+      relabelScanCursor: { findUnique, upsert },
+      account: { findMany },
+    } as unknown as PrismaClient
+    const registry = new LabelRuleRegistry()
+    const options = {
+      registry,
+      labelDefinitionIds: new Map<string, number>(),
+      batchSize: 2,
+      startAfterId: 'acct-3',
+    }
+
+    await scanForStaleAccounts(prisma, { ...options, persistCursor: false })
+    expect(upsert).not.toHaveBeenCalled()
+    expect(findMany).toHaveBeenCalledWith({
+      select: { id: true },
+      orderBy: { id: 'asc' },
+      take: 2,
+      skip: 1,
+      cursor: { id: 'acct-3' },
+    })
+
+    await scanForStaleAccounts(prisma, { ...options, persistCursor: true })
+    expect(upsert).toHaveBeenCalledWith({
+      where: { id: 'singleton' },
+      create: { id: 'singleton', lastScannedAccountId: 'acct-5' },
+      update: { lastScannedAccountId: 'acct-5' },
+    })
+    expect(findUnique).not.toHaveBeenCalled()
+  })
+
+  it('空のページを読んだら reachedEnd を返し、巻き戻して再走査しない', async () => {
+    const requestSpy = vi.spyOn(workItemRepository, 'requestAccountRelabelBulk').mockResolvedValue()
+    const findMany = vi.fn().mockResolvedValue([])
+    const upsert = vi.fn()
+    const prisma = {
+      relabelScanCursor: { upsert },
+      account: { findMany },
+    } as unknown as PrismaClient
+
+    const result = await scanForStaleAccounts(prisma, {
+      registry: new LabelRuleRegistry(),
+      labelDefinitionIds: new Map(),
+      batchSize: 500,
+      startAfterId: 'acct-9',
+      persistCursor: true,
+    })
+
+    expect(result).toEqual({ scanned: 0, requested: 0, reachedEnd: true, lastScannedId: 'acct-9' })
+    expect(findMany).toHaveBeenCalledTimes(1)
+    expect(requestSpy).not.toHaveBeenCalled()
+    expect(upsert).not.toHaveBeenCalled()
   })
 })
 
@@ -1142,6 +1211,29 @@ function makeCursorPrisma(overrides: Record<string, unknown> = {}): PrismaClient
     analysisWorkItem: { update: vi.fn().mockResolvedValue({}) },
     ...overrides,
   })
+}
+
+function completedSweepState(overrides: Partial<SweepState> = {}): SweepState {
+  return {
+    sweepSignature: null,
+    completedSignature: computeRulesetSignature(ALL_LABEL_RULES),
+    lastSweepCompletedAt: new Date(),
+    lastScannedAccountId: null,
+    ...overrides,
+  }
+}
+
+function setupSweepCycle(state: SweepState) {
+  vi.spyOn(labelRepository, 'ensureLabelDefinitionsForRules').mockResolvedValue(new Map())
+  const peekSpy = vi.spyOn(workItemRepository, 'peekWorkItemCandidates').mockResolvedValue([])
+  const accountFindMany = vi.fn().mockResolvedValue([])
+  const cursorUpsert = vi.fn().mockResolvedValue({})
+  const findUnique = vi.fn().mockResolvedValue(state)
+  const prisma = makeCursorPrisma({
+    account: { findMany: accountFindMany },
+    relabelScanCursor: { findUnique, upsert: cursorUpsert },
+  })
+  return { prisma, peekSpy, accountFindMany, cursorUpsert, findUnique }
 }
 
 describe('runRelabelWorkerCycleOnce', () => {
@@ -1303,7 +1395,69 @@ describe('runRelabelWorkerCycleOnce', () => {
 
     expect(peekSpy).toHaveBeenCalledTimes(2)
     expect(accountFindMany).toHaveBeenCalled()
-    expect(cursorUpsert).not.toHaveBeenCalled()
+    // 状態がない初回はスイープを開始し、空のページで完了する。
+    expect(cursorUpsert).toHaveBeenCalledTimes(2)
+  })
+
+  describe('全件スイープの条件', () => {
+    it('シグネチャが同じで完了済み・安全網の時間内なら、Account を走査せず peek も 1 回で済む', async () => {
+      const { prisma, peekSpy, accountFindMany, cursorUpsert } =
+        setupSweepCycle(completedSweepState())
+
+      await runRelabelWorkerCycleOnce(prisma)
+
+      expect(accountFindMany).not.toHaveBeenCalled()
+      expect(cursorUpsert).not.toHaveBeenCalled()
+      expect(peekSpy).toHaveBeenCalledTimes(1)
+    })
+
+    it('コンテキストを渡すと、サイクルごとに RelabelScanCursor を読み直さない', async () => {
+      const { prisma, findUnique } = setupSweepCycle(completedSweepState())
+      const context = await createRelabelWorkerContext(prisma)
+
+      await runRelabelWorkerCycleOnce(prisma, context)
+      await runRelabelWorkerCycleOnce(prisma, context)
+
+      expect(findUnique).toHaveBeenCalledTimes(1)
+    })
+
+    it('完了済みのシグネチャがルール集合と食い違えば、スイープを開始する', async () => {
+      const { prisma, accountFindMany, cursorUpsert } = setupSweepCycle(
+        completedSweepState({ completedSignature: 'stale-signature' }),
+      )
+
+      await runRelabelWorkerCycleOnce(prisma)
+
+      expect(accountFindMany).toHaveBeenCalledTimes(1)
+      expect(cursorUpsert.mock.calls[0][0]).toMatchObject({
+        update: {
+          sweepSignature: computeRulesetSignature(ALL_LABEL_RULES),
+          lastScannedAccountId: null,
+        },
+      })
+    })
+
+    it('進行中のスイープは、保存された位置の次から続ける', async () => {
+      const signature = computeRulesetSignature(ALL_LABEL_RULES)
+      const { prisma, accountFindMany } = setupSweepCycle(
+        completedSweepState({ sweepSignature: signature, lastScannedAccountId: 'acct-7' }),
+      )
+
+      await runRelabelWorkerCycleOnce(prisma)
+
+      expect(accountFindMany.mock.calls[0][0]).toMatchObject({ skip: 1, cursor: { id: 'acct-7' } })
+    })
+
+    it('安全網の時間が経っていれば、同じシグネチャでもスイープをやり直す', async () => {
+      vi.stubEnv('RELABELER_FULL_SWEEP_INTERVAL_HOURS', '1')
+      const { prisma, accountFindMany } = setupSweepCycle(
+        completedSweepState({ lastSweepCompletedAt: new Date(Date.now() - 2 * 60 * 60 * 1000) }),
+      )
+
+      await runRelabelWorkerCycleOnce(prisma)
+
+      expect(accountFindMany).toHaveBeenCalledTimes(1)
+    })
   })
 
   it('peek 候補が 0 件の場合、loadReplyCorpus・claim を一切行わない', async () => {
