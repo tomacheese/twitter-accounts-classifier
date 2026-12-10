@@ -689,6 +689,8 @@ describe.skipIf(!process.env.DATABASE_URL)('ラベル保存 (S+)', () => {
         registry,
         labelDefinitionIds: idByKey,
         batchSize: 100,
+        startAfterId: null,
+        persistCursor: false,
       })
 
       expect(result.requested).toBe(1)

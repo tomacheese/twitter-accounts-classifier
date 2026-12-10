@@ -133,6 +133,33 @@ export function getRelabelerWorkerChunkSize(): number {
 }
 
 /**
+ * relabeler が処理するものがなかったとき・サイクルが失敗したときに、次のサイクルまで待つ時間 (秒)。
+ * 処理が進んでいる間は待たずに次のサイクルへ進む。
+ * @returns 待ち時間 (秒)。既定 30
+ */
+export function getRelabelerIntervalSeconds(): number {
+  return parsePositiveIntEnv('RELABELER_INTERVAL_SECONDS', 30)
+}
+
+/**
+ * 前回の全件スイープの完了からこの時間が経つと、ルール版が変わっていなくても全件スイープをやり直す。
+ * 要求の取りこぼしを修復するための安全網であり、通常の発見はイベント駆動とルール版の変更で足りる。
+ * @returns 間隔 (時間)。既定 168
+ */
+export function getRelabelerFullSweepIntervalHours(): number {
+  return parsePositiveIntEnv('RELABELER_FULL_SWEEP_INTERVAL_HOURS', 168)
+}
+
+/**
+ * 構築済みの返信・bio・自己返信プロモーションのインデックスを再利用してよい最大の経過時間。
+ * コーパスの先頭行が動かない限り再利用するが、先頭行を動かさない内容変更の反映が遅れる長さの上限でもある。
+ * @returns 最大保持秒数。既定 300
+ */
+export function getRelabelerIndexMaxAgeSeconds(): number {
+  return parsePositiveIntEnv('RELABELER_INDEX_MAX_AGE_SECONDS', 300)
+}
+
+/**
  * scanForStaleAccounts が AccountLabelState を lookup する際の1回あたりの account 件数。
  */
 export function getRelabelerLabelLookupChunkSize(): number {

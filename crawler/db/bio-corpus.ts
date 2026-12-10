@@ -24,3 +24,22 @@ export async function loadBioCorpus(
     state.account.bio === null ? [] : [{ accountId: state.accountId, bio: state.account.bio }],
   )
 }
+
+/**
+ * bio コーパスの先頭行を、コーパスと同じ条件・並びで 1 件だけ読む。
+ * bio の更新は同じ文で lastCrawledAt を進めるため、先頭行が動く。
+ * @param prisma - Prisma クライアント
+ * @param watermark - `loadBioCorpus` に渡すものと同じ時刻
+ * @returns 先頭行を表す文字列。コーパスが空なら null
+ */
+export async function loadBioCorpusHead(
+  prisma: PrismaClient,
+  watermark: Date,
+): Promise<string | null> {
+  const head = await prisma.accountCrawlState.findFirst({
+    where: { lastCrawledAt: { lte: watermark }, account: { bio: { not: null } } },
+    orderBy: [{ lastCrawledAt: 'desc' }, { accountId: 'desc' }],
+    select: { accountId: true, lastCrawledAt: true },
+  })
+  return head === null ? null : `${head.accountId}@${head.lastCrawledAt.toISOString()}`
+}

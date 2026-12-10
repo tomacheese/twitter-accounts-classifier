@@ -6,6 +6,7 @@ import {
   type PrismaClient,
 } from '../generated/prisma'
 import type { NormalizedAccountProfile } from 'twitter-client'
+import { ACCOUNT_RELABEL_KIND, ACCOUNT_RELABEL_TRIGGER_TYPE } from './analysis-work-item-repository'
 
 const logger = Logger.configure('account-repository')
 
@@ -76,6 +77,8 @@ async function upsertAccountsBulkQuery(
   const professionalTypes = rows.map((r) => r.professionalType)
   const parodyCommentaryFanLabels = rows.map((r) => r.parodyCommentaryFanLabel)
 
+  // 新規挿入の relabel 要求も同じ文に含めるのは、挿入と要求の間に取りこぼしの窓を作らないため。
+  // DB トリガーにしないのは、Account の挿入経路がこの文だけで、要求の有無をコードから追えるようにするため。
   // 単一文にまとめるのは、同じ文内の Account 挿入を AccountCrawlState の外部キーが参照できるため。
   return prisma.$queryRaw<UpsertAccountsBulkRow[]>`
     WITH shared_now AS (
@@ -133,6 +136,15 @@ async function upsertAccountsBulkQuery(
         EXCLUDED."isBlueVerified", EXCLUDED."verifiedType", EXCLUDED."professionalType",
         EXCLUDED."parodyCommentaryFanLabel"
       )
+      RETURNING "id", ("xmax" = 0) AS "inserted"
+    ),
+    enqueued_relabels AS (
+      INSERT INTO "AnalysisWorkItem" ("kind", "triggerType", "triggerId", "updatedAt")
+      SELECT ${ACCOUNT_RELABEL_KIND}, ${ACCOUNT_RELABEL_TRIGGER_TYPE}, ua."id"::text, shared_now."now"
+      FROM upserted_accounts ua
+      CROSS JOIN shared_now
+      WHERE ua."inserted"
+      ON CONFLICT ("kind", "triggerType", "triggerId") DO NOTHING
     )
     INSERT INTO "AccountCrawlState" ("accountId", "lastCrawledAt")
     SELECT ir."id", shared_now."now"

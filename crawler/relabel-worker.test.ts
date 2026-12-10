@@ -12,8 +12,12 @@ import * as selfReplyPromoCorpusModule from './db/self-reply-promo-corpus'
 import * as evidenceRepository from './db/reply-hijack-evidence-repository'
 import * as circuitBreakerModule from './relabel-storage-circuit-breaker'
 import { replyHijackSwarmRule } from './labels/rules/reply-hijack-swarm'
+import { ALL_LABEL_RULES } from './labels/all-rules'
+import { computeRulesetSignature, type SweepState } from './relabel-sweep-state'
 import {
+  createRelabelWorkerContext,
   evaluateAccountRelabelItems,
+  formatCycleLog,
   runRelabelWorkerCycleOnce,
   scanForStaleAccounts,
 } from './relabel-worker'
@@ -427,7 +431,7 @@ describe('evaluateAccountRelabelItems', () => {
 
     const result = await evaluateAccountRelabelItems(
       prisma,
-      [{ id: 1, triggerId: 'alice' } as never],
+      [{ id: 1, triggerId: 'alice', availableAt: new Date() } as never],
       {
         registry,
         labelDefinitionIds: new Map([['test_rule', 1]]),
@@ -506,20 +510,24 @@ describe('evaluateAccountRelabelItems', () => {
       account: { findMany: vi.fn().mockResolvedValue([{ id: 'alice' }]) },
     })
 
-    await evaluateAccountRelabelItems(prisma, [{ id: 1, triggerId: 'alice' } as never], {
-      registry,
-      labelDefinitionIds: new Map([['capture_rule', 1]]),
-      duplicateReplyIndex: { countOtherAccounts: () => 0 },
-      bioDuplicateIndex: { countOtherAccounts: () => 0 },
-      replyHijackIndex: {
-        swarmSizeFor: () => 0,
-        isEligibleForScreening: () => true,
-        evidenceFor: () => undefined,
+    await evaluateAccountRelabelItems(
+      prisma,
+      [{ id: 1, triggerId: 'alice', availableAt: new Date() } as never],
+      {
+        registry,
+        labelDefinitionIds: new Map([['capture_rule', 1]]),
+        duplicateReplyIndex: { countOtherAccounts: () => 0 },
+        bioDuplicateIndex: { countOtherAccounts: () => 0 },
+        replyHijackIndex: {
+          swarmSizeFor: () => 0,
+          isEligibleForScreening: () => true,
+          evidenceFor: () => undefined,
+        },
+        selfReplyPromoIndex: { evidenceFor: () => undefined },
+        concurrency: 1,
+        leaseOwner: 'test-worker',
       },
-      selfReplyPromoIndex: { evidenceFor: () => undefined },
-      concurrency: 1,
-      leaseOwner: 'test-worker',
-    })
+    )
 
     expect(capturedBundle?.recentTweets[0].parentTweetFullText).toBe('親ツイートの本文です')
   })
@@ -587,7 +595,7 @@ describe('evaluateAccountRelabelItems', () => {
 
       const result = await evaluateAccountRelabelItems(
         prisma,
-        [{ id: 1, triggerId: 'alice' } as never],
+        [{ id: 1, triggerId: 'alice', availableAt: new Date() } as never],
         evaluateOptions(registry),
       )
 
@@ -621,7 +629,7 @@ describe('evaluateAccountRelabelItems', () => {
 
       const result = await evaluateAccountRelabelItems(
         prisma,
-        [{ id: 1, triggerId: 'alice' } as never],
+        [{ id: 1, triggerId: 'alice', availableAt: new Date() } as never],
         evaluateOptions(registry),
       )
 
@@ -728,7 +736,10 @@ describe('evaluateAccountRelabelItems', () => {
 
     const result = await evaluateAccountRelabelItems(
       prisma,
-      [{ id: 1, triggerId: 'alice' } as never, { id: 2, triggerId: 'bob' } as never],
+      [
+        { id: 1, triggerId: 'alice', availableAt: new Date() } as never,
+        { id: 2, triggerId: 'bob' } as never,
+      ],
       {
         registry,
         labelDefinitionIds: new Map([['tweet_count_rule', 1]]),
@@ -808,7 +819,10 @@ describe('evaluateAccountRelabelItems', () => {
 
     const result = await evaluateAccountRelabelItems(
       prisma,
-      [{ id: 1, triggerId: 'alice' } as never, { id: 2, triggerId: 'bob' } as never],
+      [
+        { id: 1, triggerId: 'alice', availableAt: new Date() } as never,
+        { id: 2, triggerId: 'bob' } as never,
+      ],
       {
         registry,
         labelDefinitionIds: new Map([['throwing_rule', 1]]),
@@ -943,7 +957,10 @@ describe('evaluateAccountRelabelItems', () => {
 
     const result = await evaluateAccountRelabelItems(
       prisma,
-      [{ id: 1, triggerId: 'alice' } as never, { id: 2, triggerId: 'bob' } as never],
+      [
+        { id: 1, triggerId: 'alice', availableAt: new Date() } as never,
+        { id: 2, triggerId: 'bob' } as never,
+      ],
       {
         registry,
         labelDefinitionIds: new Map([['test_rule', 1]]),
@@ -1046,6 +1063,8 @@ describe('scanForStaleAccounts', () => {
       registry,
       labelDefinitionIds: new Map([['test_rule', 1]]),
       batchSize: 500,
+      startAfterId: null,
+      persistCursor: false,
     })
 
     expect(result.scanned).toBe(2)
@@ -1056,7 +1075,8 @@ describe('scanForStaleAccounts', () => {
     )
     expect(requestSpy).toHaveBeenCalledWith(prisma, ['acct-1', 'acct-2'])
     expect(result.requested).toBe(2)
-    expect(result.wrapped).toBe(false)
+    expect(result.reachedEnd).toBe(false)
+    expect(result.lastScannedId).toBe('acct-2')
   })
 
   it('excludeFromStaleScan なルールの version 変更だけでは account を stale 扱いにしない', async () => {
@@ -1088,6 +1108,8 @@ describe('scanForStaleAccounts', () => {
       registry,
       labelDefinitionIds: new Map([['shadow_rule', 2]]),
       batchSize: 500,
+      startAfterId: null,
+      persistCursor: false,
     })
 
     expect(result.requested).toBe(0)
@@ -1125,10 +1147,71 @@ describe('scanForStaleAccounts', () => {
       registry,
       labelDefinitionIds: new Map([['test_rule', 1]]),
       batchSize: 500,
+      startAfterId: null,
+      persistCursor: false,
     })
 
     // chunk size 2 に対し 3 件の account なので chunk は [acct-1, acct-2] と [acct-3] の2つに分かれる。
     expect(staleSpy.mock.calls.map((call) => call[1])).toEqual([['acct-1', 'acct-2'], ['acct-3']])
+  })
+  it('startAfterId の次から走査し、persistCursor が true のときだけ位置を書く', async () => {
+    vi.spyOn(workItemRepository, 'requestAccountRelabelBulk').mockResolvedValue()
+    vi.spyOn(labelRepository, 'findAccountIdsWithStaleLabels').mockResolvedValue([])
+    const findMany = vi.fn().mockResolvedValue([{ id: 'acct-4' }, { id: 'acct-5' }])
+    const upsert = vi.fn().mockResolvedValue({})
+    const findUnique = vi.fn()
+    const prisma = {
+      relabelScanCursor: { findUnique, upsert },
+      account: { findMany },
+    } as unknown as PrismaClient
+    const registry = new LabelRuleRegistry()
+    const options = {
+      registry,
+      labelDefinitionIds: new Map<string, number>(),
+      batchSize: 2,
+      startAfterId: 'acct-3',
+    }
+
+    await scanForStaleAccounts(prisma, { ...options, persistCursor: false })
+    expect(upsert).not.toHaveBeenCalled()
+    expect(findMany).toHaveBeenCalledWith({
+      select: { id: true },
+      orderBy: { id: 'asc' },
+      take: 2,
+      skip: 1,
+      cursor: { id: 'acct-3' },
+    })
+
+    await scanForStaleAccounts(prisma, { ...options, persistCursor: true })
+    expect(upsert).toHaveBeenCalledWith({
+      where: { id: 'singleton' },
+      create: { id: 'singleton', lastScannedAccountId: 'acct-5' },
+      update: { lastScannedAccountId: 'acct-5' },
+    })
+    expect(findUnique).not.toHaveBeenCalled()
+  })
+
+  it('空のページを読んだら reachedEnd を返し、巻き戻して再走査しない', async () => {
+    const requestSpy = vi.spyOn(workItemRepository, 'requestAccountRelabelBulk').mockResolvedValue()
+    const findMany = vi.fn().mockResolvedValue([])
+    const upsert = vi.fn()
+    const prisma = {
+      relabelScanCursor: { upsert },
+      account: { findMany },
+    } as unknown as PrismaClient
+
+    const result = await scanForStaleAccounts(prisma, {
+      registry: new LabelRuleRegistry(),
+      labelDefinitionIds: new Map(),
+      batchSize: 500,
+      startAfterId: 'acct-9',
+      persistCursor: true,
+    })
+
+    expect(result).toEqual({ scanned: 0, requested: 0, reachedEnd: true, lastScannedId: 'acct-9' })
+    expect(findMany).toHaveBeenCalledTimes(1)
+    expect(requestSpy).not.toHaveBeenCalled()
+    expect(upsert).not.toHaveBeenCalled()
   })
 })
 
@@ -1144,9 +1227,36 @@ function makeCursorPrisma(overrides: Record<string, unknown> = {}): PrismaClient
   })
 }
 
+function completedSweepState(overrides: Partial<SweepState> = {}): SweepState {
+  return {
+    sweepSignature: null,
+    completedSignature: computeRulesetSignature(ALL_LABEL_RULES),
+    lastSweepCompletedAt: new Date(),
+    lastScannedAccountId: null,
+    ...overrides,
+  }
+}
+
+function setupSweepCycle(state: SweepState) {
+  vi.spyOn(labelRepository, 'ensureLabelDefinitionsForRules').mockResolvedValue(new Map())
+  const peekSpy = vi.spyOn(workItemRepository, 'peekWorkItemCandidates').mockResolvedValue([])
+  const accountFindMany = vi.fn().mockResolvedValue([])
+  const cursorUpsert = vi.fn().mockResolvedValue({})
+  const findUnique = vi.fn().mockResolvedValue(state)
+  const prisma = makeCursorPrisma({
+    account: { findMany: accountFindMany },
+    relabelScanCursor: { findUnique, upsert: cursorUpsert },
+  })
+  return { prisma, peekSpy, accountFindMany, cursorUpsert, findUnique }
+}
+
 describe('runRelabelWorkerCycleOnce', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
+    // インデックスの再利用可否を判定する先頭行の読み取りは、個別のテストで上書きしない限り空のコーパスの前提にする。
+    vi.spyOn(replyCorpusModule, 'loadReplyCorpusHead').mockResolvedValue(null)
+    vi.spyOn(bioCorpusModule, 'loadBioCorpusHead').mockResolvedValue(null)
+    vi.spyOn(selfReplyPromoCorpusModule, 'loadSelfReplyPromoCorpusHead').mockResolvedValue(null)
     vi.spyOn(labelRepository, 'loadAccountLabelStates').mockImplementation((_prisma, accountIds) =>
       Promise.resolve(new Map(accountIds.map((accountId) => [accountId, emptyLabelState(0)]))),
     )
@@ -1303,7 +1413,69 @@ describe('runRelabelWorkerCycleOnce', () => {
 
     expect(peekSpy).toHaveBeenCalledTimes(2)
     expect(accountFindMany).toHaveBeenCalled()
-    expect(cursorUpsert).not.toHaveBeenCalled()
+    // 状態がない初回はスイープを開始し、空のページで完了する。
+    expect(cursorUpsert).toHaveBeenCalledTimes(2)
+  })
+
+  describe('全件スイープの条件', () => {
+    it('シグネチャが同じで完了済み・安全網の時間内なら、Account を走査せず peek も 1 回で済む', async () => {
+      const { prisma, peekSpy, accountFindMany, cursorUpsert } =
+        setupSweepCycle(completedSweepState())
+
+      await runRelabelWorkerCycleOnce(prisma)
+
+      expect(accountFindMany).not.toHaveBeenCalled()
+      expect(cursorUpsert).not.toHaveBeenCalled()
+      expect(peekSpy).toHaveBeenCalledTimes(1)
+    })
+
+    it('コンテキストを渡すと、サイクルごとに RelabelScanCursor を読み直さない', async () => {
+      const { prisma, findUnique } = setupSweepCycle(completedSweepState())
+      const context = await createRelabelWorkerContext(prisma)
+
+      await runRelabelWorkerCycleOnce(prisma, context)
+      await runRelabelWorkerCycleOnce(prisma, context)
+
+      expect(findUnique).toHaveBeenCalledTimes(1)
+    })
+
+    it('完了済みのシグネチャがルール集合と食い違えば、スイープを開始する', async () => {
+      const { prisma, accountFindMany, cursorUpsert } = setupSweepCycle(
+        completedSweepState({ completedSignature: 'stale-signature' }),
+      )
+
+      await runRelabelWorkerCycleOnce(prisma)
+
+      expect(accountFindMany).toHaveBeenCalledTimes(1)
+      expect(cursorUpsert.mock.calls[0][0]).toMatchObject({
+        update: {
+          sweepSignature: computeRulesetSignature(ALL_LABEL_RULES),
+          lastScannedAccountId: null,
+        },
+      })
+    })
+
+    it('進行中のスイープは、保存された位置の次から続ける', async () => {
+      const signature = computeRulesetSignature(ALL_LABEL_RULES)
+      const { prisma, accountFindMany } = setupSweepCycle(
+        completedSweepState({ sweepSignature: signature, lastScannedAccountId: 'acct-7' }),
+      )
+
+      await runRelabelWorkerCycleOnce(prisma)
+
+      expect(accountFindMany.mock.calls[0][0]).toMatchObject({ skip: 1, cursor: { id: 'acct-7' } })
+    })
+
+    it('安全網の時間が経っていれば、同じシグネチャでもスイープをやり直す', async () => {
+      vi.stubEnv('RELABELER_FULL_SWEEP_INTERVAL_HOURS', '1')
+      const { prisma, accountFindMany } = setupSweepCycle(
+        completedSweepState({ lastSweepCompletedAt: new Date(Date.now() - 2 * 60 * 60 * 1000) }),
+      )
+
+      await runRelabelWorkerCycleOnce(prisma)
+
+      expect(accountFindMany).toHaveBeenCalledTimes(1)
+    })
   })
 
   it('peek 候補が 0 件の場合、loadReplyCorpus・claim を一切行わない', async () => {
@@ -1359,7 +1531,9 @@ describe('runRelabelWorkerCycleOnce', () => {
     const claimSpy = vi
       .spyOn(workItemRepository, 'claimWorkItemBatchByIds')
       .mockImplementation((_prisma, { ids }) =>
-        Promise.resolve(ids.map((id) => ({ id, triggerId: `t-${id}` }) as never)),
+        Promise.resolve(
+          ids.map((id) => ({ id, triggerId: `t-${id}`, availableAt: new Date() }) as never),
+        ),
       )
     const prisma = makeCursorPrisma({
       account: {
@@ -1392,7 +1566,7 @@ describe('runRelabelWorkerCycleOnce', () => {
       .mockResolvedValue([{ id: 1, status: 'succeeded' }])
     // wi-2 は別ワーカーとの競合で SKIP LOCKED により claim できなかったことを模す。
     vi.spyOn(workItemRepository, 'claimWorkItemBatchByIds').mockResolvedValue([
-      { id: 1, triggerId: 'alice' } as never,
+      { id: 1, triggerId: 'alice', availableAt: new Date() } as never,
     ])
     const prisma = makeCursorPrisma({
       account: {
@@ -1426,7 +1600,7 @@ describe('runRelabelWorkerCycleOnce', () => {
       .spyOn(workItemRepository, 'completeAccountRelabelWorkItemsBulk')
       .mockResolvedValue([{ id: 1, status: 'succeeded' }])
     vi.spyOn(workItemRepository, 'claimWorkItemBatchByIds')
-      .mockResolvedValueOnce([{ id: 1, triggerId: 'alice' } as never])
+      .mockResolvedValueOnce([{ id: 1, triggerId: 'alice', availableAt: new Date() } as never])
       .mockRejectedValueOnce(new Error('claim crashed'))
     const prisma = makeCursorPrisma({
       account: {
@@ -1472,5 +1646,156 @@ describe('runRelabelWorkerCycleOnce', () => {
     await runRelabelWorkerCycleOnce(prisma)
 
     expect(peekSpy).toHaveBeenCalled()
+  })
+})
+
+describe('runRelabelWorkerCycleOnce (常駐ワーカー)', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+    vi.spyOn(circuitBreakerModule, 'checkRelabelStorageCircuitBreaker').mockResolvedValue({
+      status: 'ok',
+      availableGib: 500,
+      usedPercent: 10,
+    })
+    vi.spyOn(labelRepository, 'loadAccountLabelStates').mockImplementation((_prisma, accountIds) =>
+      Promise.resolve(new Map(accountIds.map((accountId) => [accountId, emptyLabelState(0)]))),
+    )
+    vi.spyOn(labelRepository, 'findAccountIdsWithStaleLabels').mockResolvedValue([])
+    vi.spyOn(tweetRepository, 'loadRecentTweetsForAccounts').mockResolvedValue(new Map())
+    vi.spyOn(tweetRepository, 'loadPromotedTweetCountsForAccounts').mockResolvedValue(new Map())
+    vi.spyOn(
+      followChurnObservationModule,
+      'loadFollowChurnObservationsForAccounts',
+    ).mockResolvedValue(new Map())
+    vi.spyOn(workItemRepository, 'claimStillLeasedWorkItemIdsForUpdate').mockImplementation(
+      (_tx, input) => Promise.resolve(input.workItemIds),
+    )
+    vi.spyOn(replyCorpusModule, 'loadReplyCorpusHead').mockResolvedValue(null)
+    vi.spyOn(bioCorpusModule, 'loadBioCorpusHead').mockResolvedValue(null)
+    vi.spyOn(selfReplyPromoCorpusModule, 'loadSelfReplyPromoCorpusHead').mockResolvedValue(null)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('アイドルのサイクルは、peek 以外の DB 読み取りも書き込みも行わない', async () => {
+    const recoverSpy = vi
+      .spyOn(workItemRepository, 'recoverExhaustedExpiredWorkItems')
+      .mockResolvedValue({ reArmed: 0, parkedAsFailed: 0 })
+    const { prisma, peekSpy, accountFindMany, cursorUpsert, findUnique } =
+      setupSweepCycle(completedSweepState())
+    const context = await createRelabelWorkerContext(prisma)
+    findUnique.mockClear()
+
+    const result = await runRelabelWorkerCycleOnce(prisma, context)
+
+    expect(result).toEqual({ claimed: 0, succeeded: 0, sweepRan: false })
+    expect(peekSpy).toHaveBeenCalledTimes(1)
+    expect(recoverSpy).toHaveBeenCalledTimes(1)
+    expect(accountFindMany).not.toHaveBeenCalled()
+    expect(cursorUpsert).not.toHaveBeenCalled()
+    expect(findUnique).not.toHaveBeenCalled()
+  })
+
+  it('orphan recovery は、前回から 60 秒が経つまで再実行しない', async () => {
+    const recoverSpy = vi
+      .spyOn(workItemRepository, 'recoverExhaustedExpiredWorkItems')
+      .mockResolvedValue({ reArmed: 0, parkedAsFailed: 0 })
+    const { prisma } = setupSweepCycle(completedSweepState())
+    const context = await createRelabelWorkerContext(prisma)
+
+    await runRelabelWorkerCycleOnce(prisma, context)
+    await runRelabelWorkerCycleOnce(prisma, context)
+    expect(recoverSpy).toHaveBeenCalledTimes(1)
+
+    context.lastOrphanRecoveryAtMs = Date.now() - 59_000
+    await runRelabelWorkerCycleOnce(prisma, context)
+    expect(recoverSpy).toHaveBeenCalledTimes(1)
+
+    context.lastOrphanRecoveryAtMs = Date.now() - 60_000
+    await runRelabelWorkerCycleOnce(prisma, context)
+    expect(recoverSpy).toHaveBeenCalledTimes(2)
+  })
+
+  it('ラベル定義の確定は、コンテキストを作るときの 1 回だけで、サイクルごとに行わない', async () => {
+    vi.spyOn(workItemRepository, 'recoverExhaustedExpiredWorkItems').mockResolvedValue({
+      reArmed: 0,
+      parkedAsFailed: 0,
+    })
+    const { prisma } = setupSweepCycle(completedSweepState())
+    const ensureSpy = vi.spyOn(labelRepository, 'ensureLabelDefinitionsForRules')
+    const context = await createRelabelWorkerContext(prisma)
+
+    await runRelabelWorkerCycleOnce(prisma, context)
+    await runRelabelWorkerCycleOnce(prisma, context)
+    await runRelabelWorkerCycleOnce(prisma, context)
+
+    expect(ensureSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('claim した件数と成功した件数を返す', async () => {
+    vi.spyOn(workItemRepository, 'recoverExhaustedExpiredWorkItems').mockResolvedValue({
+      reArmed: 0,
+      parkedAsFailed: 0,
+    })
+    const { prisma, peekSpy } = setupSweepCycle(completedSweepState())
+    peekSpy.mockResolvedValue([{ id: 1, triggerId: 'alice' }])
+    vi.spyOn(replyCorpusModule, 'loadReplyCorpus').mockResolvedValue([])
+    vi.spyOn(bioCorpusModule, 'loadBioCorpus').mockResolvedValue([])
+    vi.spyOn(selfReplyPromoCorpusModule, 'loadSelfReplyPromoCorpus').mockResolvedValue({
+      selfReplyCorpus: [],
+      rootCorpus: [],
+    })
+    vi.spyOn(workItemRepository, 'claimWorkItemBatchByIds').mockResolvedValue([
+      { id: 1, triggerId: 'alice', availableAt: new Date() } as never,
+    ])
+    vi.spyOn(workItemRepository, 'completeAccountRelabelWorkItemsBulk').mockResolvedValue([
+      { id: 1, status: 'succeeded' },
+    ])
+
+    const result = await runRelabelWorkerCycleOnce(prisma)
+
+    expect(result).toEqual({ claimed: 1, succeeded: 1, sweepRan: false })
+  })
+})
+
+describe('formatCycleLog', () => {
+  it('仕様のキーを、固定の順序と形式で 1 行に出す', () => {
+    const line = formatCycleLog({
+      scanned: 6000,
+      requested: 3,
+      sweep: 'running',
+      candidates: 4,
+      claimed: 4,
+      succeeded: 3,
+      indexCache: 'miss',
+      indexBuildMs: 812,
+      drainMs: 1000,
+      queueDelayMs: 250,
+      reflectDelayMs: 1250,
+    })
+
+    expect(line).toBe(
+      'Relabel cycle: scanned=6000 requested=3 sweep=running candidates=4 claimed=4 succeeded=3 indexCache=miss indexBuildMs=812 drainMs=1000 perItemMs=250 queueDelayMs=250 reflectDelayMs=1250',
+    )
+  })
+
+  it('claim が 0 件のときは perItemMs を 0 にする', () => {
+    const line = formatCycleLog({
+      scanned: 0,
+      requested: 0,
+      sweep: 'none',
+      candidates: 0,
+      claimed: 0,
+      succeeded: 0,
+      indexCache: 'none',
+      indexBuildMs: 0,
+      drainMs: 12,
+      queueDelayMs: 0,
+      reflectDelayMs: 0,
+    })
+
+    expect(line).toContain('perItemMs=0')
   })
 })

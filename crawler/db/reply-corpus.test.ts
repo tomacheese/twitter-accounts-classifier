@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { PrismaClient } from '../generated/prisma'
-import { loadReplyCorpus } from './reply-corpus'
+import { loadReplyCorpus, loadReplyCorpusHead } from './reply-corpus'
 
 describe('loadReplyCorpus', () => {
   it('filters by isReply and the given watermark, ordering by collectedAt desc then id desc', async () => {
@@ -15,6 +15,33 @@ describe('loadReplyCorpus', () => {
     const call = findMany.mock.calls[0][0] as Record<string, unknown>
     expect(call.where).toEqual({ isReply: true, collectedAt: { lte: watermark } })
     expect(call.orderBy).toEqual([{ collectedAt: 'desc' }, { id: 'desc' }])
+  })
+})
+
+describe('loadReplyCorpusHead', () => {
+  it('reads one row with the same filter and ordering as the corpus', async () => {
+    const findFirst = vi
+      .fn()
+      .mockResolvedValue({ id: '42', collectedAt: new Date('2026-01-01T00:00:00.123Z') })
+    const prisma = { tweet: { findFirst } } as unknown as PrismaClient
+    const watermark = new Date('2026-01-02T00:00:00Z')
+
+    const head = await loadReplyCorpusHead(prisma, watermark)
+
+    expect(findFirst).toHaveBeenCalledWith({
+      where: { isReply: true, collectedAt: { lte: watermark } },
+      orderBy: [{ collectedAt: 'desc' }, { id: 'desc' }],
+      select: { id: true, collectedAt: true },
+    })
+    expect(head).toBe('42@2026-01-01T00:00:00.123Z')
+  })
+
+  it('returns null when the corpus is empty', async () => {
+    const prisma = {
+      tweet: { findFirst: vi.fn().mockResolvedValue(null) },
+    } as unknown as PrismaClient
+
+    expect(await loadReplyCorpusHead(prisma, new Date())).toBeNull()
   })
 })
 

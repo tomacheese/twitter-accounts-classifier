@@ -19,10 +19,11 @@ export interface RelabelResult {
 }
 
 /**
- * 通常運用は crawler/relabel-worker.ts の producer が entrypoint loop の周期ごとに incremental に進める。
- * 新規ルール追加直後などに今すぐ全件を re-scan して account_relabel を要求したい場合の手動 CLI (`pnpm relabel`) 向けエントリポイントとして用意する。
+ * 通常運用は crawler/relabel-worker.ts の常駐ワーカーが、ルール版の変更時と安全網の時間経過時にだけ全件スイープする。
+ * 今すぐ全件を先頭から re-scan して account_relabel を要求したい場合の手動 CLI (`pnpm relabel`) 向けエントリポイントとして用意する。
+ * 走査位置はプロセス内だけで持ち、常駐ワーカーのスイープ状態 (RelabelScanCursor) は読み書きしない。
  * rule 評価・label 永続化はここでは行わず、stale な account の enqueue だけを行う。
- * 評価・永続化は relabel-worker.ts の evaluateAccountRelabelItems (relabeler-entrypoint loop 経由) が担う。
+ * 評価・永続化は relabel-worker.ts の evaluateAccountRelabelItems (常駐ワーカー経由) が担う。
  * @param prisma - 使用する Prisma クライアント
  * @param registry - stale 判定に使うラベルルールのレジストリ
  * @returns scan した account の総数と account_relabel を要求した総数
@@ -35,17 +36,20 @@ export async function runRelabelBackfill(
 
   let accountsScanned = 0
   let accountsRequested = 0
+  let startAfterId: string | null = null
   for (;;) {
-    const { scanned, requested, wrapped } = await scanForStaleAccounts(prisma, {
+    const { scanned, requested, reachedEnd, lastScannedId } = await scanForStaleAccounts(prisma, {
       registry,
       labelDefinitionIds,
       batchSize: MANUAL_SCAN_BATCH_SIZE,
+      startAfterId,
+      persistCursor: false,
     })
     accountsScanned += scanned
     accountsRequested += requested
     logger.info(`Relabel scan progress: ${accountsScanned} scanned, ${accountsRequested} requested`)
-    // scanned === 0 はテーブルが空、wrapped は先頭まで一巡し終えたことを示す。
-    if (scanned === 0 || wrapped) break
+    if (reachedEnd) break
+    startAfterId = lastScannedId
   }
 
   return { accountsScanned, accountsRequested }

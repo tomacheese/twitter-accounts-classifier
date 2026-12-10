@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { loadSelfReplyPromoCorpus } from './self-reply-promo-corpus'
+import { loadSelfReplyPromoCorpus, loadSelfReplyPromoCorpusHead } from './self-reply-promo-corpus'
 import type { PrismaClient } from '../generated/prisma'
 
 function makeSelfReplyRow(overrides: {
@@ -86,5 +86,32 @@ describe('loadSelfReplyPromoCorpus', () => {
     expect(result.rootCorpus).toEqual([])
     expect(tweetFindMany).toHaveBeenCalledTimes(1)
     expect(accountFindMany).not.toHaveBeenCalled()
+  })
+})
+
+describe('loadSelfReplyPromoCorpusHead', () => {
+  it('reads one row with the same filter and ordering as the corpus', async () => {
+    const findFirst = vi
+      .fn()
+      .mockResolvedValue({ id: '7', collectedAt: new Date('2026-01-01T00:00:00.000Z') })
+    const prisma = { tweet: { findFirst } } as unknown as PrismaClient
+    const watermark = new Date('2026-01-02T00:00:00Z')
+
+    const head = await loadSelfReplyPromoCorpusHead(prisma, watermark)
+
+    expect(findFirst).toHaveBeenCalledWith({
+      where: { isReply: true, isAuthorReply: true, collectedAt: { lte: watermark } },
+      orderBy: [{ collectedAt: 'desc' }, { id: 'desc' }],
+      select: { id: true, collectedAt: true },
+    })
+    expect(head).toBe('7@2026-01-01T00:00:00.000Z')
+  })
+
+  it('returns null when the corpus is empty', async () => {
+    const prisma = {
+      tweet: { findFirst: vi.fn().mockResolvedValue(null) },
+    } as unknown as PrismaClient
+
+    expect(await loadSelfReplyPromoCorpusHead(prisma, new Date())).toBeNull()
   })
 })

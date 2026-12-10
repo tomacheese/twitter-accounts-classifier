@@ -32,8 +32,8 @@ export async function enqueueWorkItem(
   `
 }
 
-const ACCOUNT_RELABEL_KIND = 'account_relabel'
-const ACCOUNT_RELABEL_TRIGGER_TYPE = 'account'
+export const ACCOUNT_RELABEL_KIND = 'account_relabel'
+export const ACCOUNT_RELABEL_TRIGGER_TYPE = 'account'
 const TERMINAL_STATUSES = ['failed', 'dead']
 
 /**

@@ -107,7 +107,12 @@ services:
     environment:
       # analyzer と同様、PostgreSQL の shared memory を圧迫しないよう DB 接続本数を絞る。
       DATABASE_URL: postgresql://crawler:${CRAWLER_DB_PASSWORD:?CRAWLER_DB_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-twitter_accounts_classifier}?connection_limit=5&pool_timeout=0
+      # 処理するものがなかったとき・失敗したときに、次のサイクルまで待つ秒数。処理が進んでいる間は待たない。
       RELABELER_INTERVAL_SECONDS: ${RELABELER_INTERVAL_SECONDS:-30}
+      # ルール版が変わっていなくても、前回の全件スイープの完了からこの時間が経つとやり直す (取りこぼしの修復用)。
+      RELABELER_FULL_SWEEP_INTERVAL_HOURS: ${RELABELER_FULL_SWEEP_INTERVAL_HOURS:-168}
+      # 構築済みのインデックスを再利用してよい最大の秒数。コーパスの先頭行が動けば、これより前でも作り直す。
+      RELABELER_INDEX_MAX_AGE_SECONDS: ${RELABELER_INDEX_MAX_AGE_SECONDS:-300}
       RELABELER_PRODUCER_BATCH_SIZE: ${RELABELER_PRODUCER_BATCH_SIZE:-5000}
       RELABELER_WORKER_BATCH_SIZE: ${RELABELER_WORKER_BATCH_SIZE:-2000}
       RELABELER_WORKER_CONCURRENCY: ${RELABELER_WORKER_CONCURRENCY:-1}
