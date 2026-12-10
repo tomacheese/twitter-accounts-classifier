@@ -23,7 +23,7 @@
     "@prisma/client": "^6.0.0",
     "@sentry/node": "^11.0.0",
     "id-boundary": "workspace:*",
-    "next": "^15.5.29",
+    "next": "^16.0.0",
     "pipeline-health": "workspace:*",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
