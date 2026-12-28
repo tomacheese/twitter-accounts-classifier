@@ -11,6 +11,11 @@
       "description": "Prisma 7 以降は datasource 設定と driver adapter への移行が必要で、現状の 6 系の構成のまま上げると prisma generate / validate が失敗する。Prisma 7 以降へ移行する際にこのルールを削除する。",
       "matchPackageNames": ["prisma", "@prisma/client"],
       "allowedVersions": "<7"
+    },
+    {
+      "description": "新しい @book000/eslint-config は ESLint 10 を要求し、ESLint 9 のままでは lint が失敗する。ESLint 10 へ移行する際にこのルールを削除する。",
+      "matchPackageNames": ["@book000/eslint-config"],
+      "allowedVersions": "<=1.13.1"
     }
   ]
 }
