@@ -2,7 +2,7 @@
   "name": "viewer",
   "version": "0.1.0",
   "private": true,
-  "packageManager": "pnpm@12.24.0",
+  "packageManager": "pnpm@12.31.0",
   "engines": {
     "node": ">=24"
   },
@@ -21,7 +21,7 @@
   },
   "dependencies": {
     "@prisma/client": "^6.0.0",
-    "@sentry/node": "^11.0.0",
+    "@sentry/node": "^11.28.0",
     "id-boundary": "workspace:*",
     "next": "^16.0.0",
     "pipeline-health": "workspace:*",
