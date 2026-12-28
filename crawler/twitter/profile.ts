@@ -98,6 +98,8 @@ async function convertUserResponse(
  */
 export function createUserApiLike(userApi: UserApiUtils, tweetApi: TweetApiUtils): UserApiLike {
   return {
+    // 非推奨 (ブラウザ以外からは 403 になるとされる) だが、ID からユーザーを引く非推奨でない代替 API が無い。
+    // eslint-disable-next-line @typescript-eslint/no-deprecated
     getUserByRestId: (param) => convertUserResponse(userApi.getUserByRestId(param)),
     getUserByScreenName: (param) => convertUserResponse(userApi.getUserByScreenName(param)),
     getUserTweetsAndReplies: (param) =>

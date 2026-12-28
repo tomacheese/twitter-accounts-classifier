@@ -170,25 +170,36 @@ export async function fetchTrendingTimeline(
  * `legacy` 単独の型では値を取りこぼす。
  * `user.core` を優先し、
  * 古い・異なる形状のレスポンスに備えて `legacy` をフォールバックとして読む。
+ * `legacy` 自体が省略されるレスポンスでは、件数・自己紹介・所在地・URL を
+ * `relationshipCounts`・`tweetCounts`・`profileBio`・`location`・`website` から読む。
  * `verifiedType` も同様、`user.verification?.verifiedType` に存在するため変換が必要になる。
  * `./profile` の `createUserApiLike` からも同じ形状の変換として再利用される。
  * @param user - 実際のタイムライン・ユーザー API レスポンス内に含まれるユーザーオブジェクト
  * @returns 同じユーザーを `RawUserResult` 形状に変換したもの
  */
 export function toRawUserResult(user: TweetApiUtilsData['user']): RawUserResult {
+  const { legacy } = user
+  const followersCount = legacy?.followersCount ?? user.relationshipCounts?.followers
+  const friendsCount = legacy?.friendsCount ?? user.relationshipCounts?.following
+  const statusesCount = legacy?.statusesCount ?? user.tweetCounts?.tweets
+  // 件数を 0 で補うと DB の既存値を壊すため、どちらの形状にも無い場合は失敗させる。
+  if (followersCount === undefined || friendsCount === undefined || statusesCount === undefined) {
+    throw new TypeError(`User ${user.restId} has no follower, following or tweet counts`)
+  }
+
   return {
     restId: user.restId,
     legacy: {
-      screenName: user.core?.screenName ?? user.legacy.screenName ?? '',
-      name: user.core?.name ?? user.legacy.name ?? '',
-      description: user.legacy.description,
-      followersCount: user.legacy.followersCount,
-      friendsCount: user.legacy.friendsCount,
-      statusesCount: user.legacy.statusesCount,
-      createdAt: user.core?.createdAt ?? user.legacy.createdAt ?? '',
-      profileImageUrlHttps: user.avatar?.imageUrl ?? user.legacy.profileImageUrlHttps ?? null,
-      location: user.legacy.location ?? null,
-      url: user.legacy.url ?? null,
+      screenName: user.core?.screenName ?? legacy?.screenName ?? '',
+      name: user.core?.name ?? legacy?.name ?? '',
+      description: legacy?.description ?? user.profileBio?.description ?? null,
+      followersCount,
+      friendsCount,
+      statusesCount,
+      createdAt: user.core?.createdAt ?? legacy?.createdAt ?? '',
+      profileImageUrlHttps: user.avatar?.imageUrl ?? legacy?.profileImageUrlHttps ?? null,
+      location: legacy?.location ?? user.location?.location ?? null,
+      url: legacy?.url ?? user.website?.url ?? null,
     },
     isBlueVerified: user.isBlueVerified,
     verifiedType: user.verification?.verifiedType ?? null,

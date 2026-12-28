@@ -101,6 +101,25 @@ describe('toRawUserResult', () => {
     const result = toRawUserResult(makeRealUser())
     expect(result.legacy.profileImageUrlHttps).toBeNull()
   })
+
+  it('reads the counts from relationshipCounts and tweetCounts when user.legacy is absent', () => {
+    const result = toRawUserResult({
+      ...makeRealUser(),
+      legacy: undefined,
+      relationshipCounts: { followers: 7, following: 3 },
+      tweetCounts: { tweets: 42, mediaTweets: 1 },
+    })
+    expect(result.legacy).toMatchObject({
+      followersCount: 7,
+      friendsCount: 3,
+      statusesCount: 42,
+      description: null,
+    })
+  })
+
+  it('throws instead of reporting zero when no counts are available', () => {
+    expect(() => toRawUserResult({ ...makeRealUser(), legacy: undefined })).toThrow(TypeError)
+  })
 })
 
 describe('createTweetApiLike (real-shape adapter)', () => {
