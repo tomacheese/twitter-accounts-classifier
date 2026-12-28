@@ -18,9 +18,9 @@ const config = [
   ...book000Config,
   ...nextConfig,
   {
-    // eslint-config-next 16 (eslint-plugin-react-hooks 7) で新たに有効化されるルール。
-    // 既存のサーバーコンポーネントの try/catch 構成などの書き換えが必要になるため、
-    // Next.js 16 への移行とは分離し、移行前と同じ検査範囲に保つ。
+    // eslint-config-next 16 (eslint-plugin-react-hooks 7) は react-hooks のルールを追加で有効化する。
+    // そのうち次の 2 つは既存コードが違反しており、サーバーコンポーネントの try/catch 構成などの
+    // 書き換えが必要になるため、Next.js 16 への移行とは分離して無効化する。
     rules: {
       'react-hooks/error-boundaries': 'off',
       'react-hooks/set-state-in-effect': 'off',

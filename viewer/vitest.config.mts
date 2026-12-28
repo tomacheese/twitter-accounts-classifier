@@ -11,8 +11,6 @@ export default defineConfig({
       '@': dirname,
     },
   },
-  // tsconfig の `jsx: preserve` (Next.js 用) だと JSX が変換されずパースエラーになるため、テスト実行時は automatic runtime で変換する。
-  oxc: { jsx: { runtime: 'automatic' } },
   test: {
     environment: 'node',
     include: ['lib/**/*.test.ts', 'app/**/*.test.tsx'],
