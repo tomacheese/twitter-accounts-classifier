@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState } from 'react'
+import { useState } from 'react'
 import { NavLink } from './nav-link'
 import { ThemeToggle } from './theme-toggle'
 import { GlobalSearch } from './global-search'

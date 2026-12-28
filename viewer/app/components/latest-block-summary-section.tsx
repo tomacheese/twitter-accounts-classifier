@@ -1,5 +1,4 @@
 import Link from 'next/link'
-import React from 'react'
 import { formatDateTime } from '@/lib/format-date'
 import type { LatestBlockSummary } from '@/lib/queries/latest-block-summary'
 import { LoadingStatus, Skeleton } from './skeleton'

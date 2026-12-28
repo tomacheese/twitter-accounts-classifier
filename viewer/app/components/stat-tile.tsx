@@ -1,5 +1,3 @@
-import React from 'react'
-
 export type StatTileTone = 'neutral' | 'success' | 'warning' | 'danger'
 
 /**

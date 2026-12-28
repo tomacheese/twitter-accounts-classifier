@@ -1,5 +1,3 @@
-import React from 'react'
-
 function Skeleton({ className }: { className: string }): React.ReactElement {
   return (
     <div

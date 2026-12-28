@@ -1,5 +1,4 @@
 import Link from 'next/link'
-import React from 'react'
 import { formatDateTime, formatRelativeTime } from '@/lib/format-date'
 import { formatDuration } from '@/lib/format-duration'
 import type { SystemStatusEntry, SystemStatusService } from '@/lib/queries/system-status'

@@ -1,5 +1,4 @@
 import Link from 'next/link'
-import React from 'react'
 import { formatDateTime } from '@/lib/format-date'
 import type { AttentionItem } from '@/lib/queries/attention-required'
 import { LoadingStatus, Skeleton } from './skeleton'

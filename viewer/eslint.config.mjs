@@ -1,21 +1,15 @@
-import { fileURLToPath } from 'node:url'
-import path from 'node:path'
-import { FlatCompat } from '@eslint/eslintrc'
 import book000Config from '@book000/eslint-config'
+import nextCoreWebVitals from 'eslint-config-next/core-web-vitals'
 
-// eslint-config-next は従来の eslintrc 形式の設定しか提供しておらず (flat config 形式の export が無い)、
-// FlatCompat で `next/core-web-vitals` をこの flat config へ橋渡しする。
-const compat = new FlatCompat({
-  baseDirectory: path.dirname(fileURLToPath(import.meta.url)),
-})
-
-// @book000/eslint-config と eslint-config-next はどちらも import plugin を登録する。
-// pnpm 11 の frozen install では同じバージョンでも別のpluginオブジェクトとして
+// @book000/eslint-config と eslint-config-next はどちらも import と @typescript-eslint の plugin を登録する。
+// pnpm の frozen install では同じバージョンでも別のpluginオブジェクトとして
 // 解決される場合があり、ESLintが再定義として拒否するため、Next側の重複だけ除く。
-const nextConfig = compat.extends('next/core-web-vitals').map((entry) => {
-  if (entry.plugins?.import === undefined) return entry
+const nextConfig = nextCoreWebVitals.map((entry) => {
+  if (entry.plugins === undefined) return entry
   const plugins = Object.fromEntries(
-    Object.entries(entry.plugins).filter(([name]) => name !== 'import'),
+    Object.entries(entry.plugins).filter(
+      ([name]) => !['import', '@typescript-eslint'].includes(name),
+    ),
   )
   return { ...entry, plugins }
 })
@@ -23,6 +17,15 @@ const nextConfig = compat.extends('next/core-web-vitals').map((entry) => {
 const config = [
   ...book000Config,
   ...nextConfig,
+  {
+    // eslint-config-next 16 (eslint-plugin-react-hooks 7) で新たに有効化されるルール。
+    // 既存のサーバーコンポーネントの try/catch 構成などの書き換えが必要になるため、
+    // Next.js 16 への移行とは分離し、移行前と同じ検査範囲に保つ。
+    rules: {
+      'react-hooks/error-boundaries': 'off',
+      'react-hooks/set-state-in-effect': 'off',
+    },
+  },
   {
     files: ['**/*.ts', '**/*.tsx'],
     languageOptions: {

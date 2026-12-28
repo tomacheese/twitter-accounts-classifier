@@ -1,5 +1,3 @@
-import React from 'react'
-
 /** ResponsiveTable の列定義。priority: secondary はモバイル表示で折り畳む。 */
 export interface ResponsiveTableColumn<T> {
   key: string

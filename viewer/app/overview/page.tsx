@@ -1,4 +1,3 @@
-import React from 'react'
 import Link from 'next/link'
 import { formatDateTime } from '@/lib/format-date'
 import { getPrismaClient } from '@/lib/prisma'

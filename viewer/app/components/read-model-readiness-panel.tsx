@@ -1,4 +1,3 @@
-import React from 'react'
 import type { ReadModelReadinessStatus } from '@/lib/read-model-meta'
 
 const MESSAGES: Record<Exclude<ReadModelReadinessStatus, 'ready'>, string> = {

@@ -1,4 +1,3 @@
-import React from 'react'
 import { formatDateTime } from '@/lib/format-date'
 import type { AccountDetailLabel } from '@/lib/queries/account-detail'
 

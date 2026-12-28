@@ -1,4 +1,4 @@
-import React, { Suspense } from 'react'
+import { Suspense } from 'react'
 import { redirect } from 'next/navigation'
 import { getPrismaClient } from '../lib/prisma'
 import { isNewUiSectionEnabled } from '../lib/feature-flags'

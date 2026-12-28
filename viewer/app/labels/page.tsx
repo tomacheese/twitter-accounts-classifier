@@ -1,4 +1,3 @@
-import React from 'react'
 import Link from 'next/link'
 import { formatPercentage } from '@/lib/format-percentage'
 import { getPrismaClient } from '@/lib/prisma'

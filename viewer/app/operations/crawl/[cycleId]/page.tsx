@@ -1,4 +1,3 @@
-import React from 'react'
 import { notFound } from 'next/navigation'
 import Link from 'next/link'
 import { getPrismaClient } from '@/lib/prisma'

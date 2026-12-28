@@ -1,4 +1,3 @@
-import React from 'react'
 import { getPrismaClient } from '@/lib/prisma'
 import { getSystemConsoleData } from '@/lib/queries/system-console'
 import { getRelabelStatus } from '@/lib/queries/relabel-status'

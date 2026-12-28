@@ -1,4 +1,3 @@
-import React from 'react'
 import type { OperationCycleDetailView, OperationStageView } from '@/lib/queries/operation-cycles'
 import { formatDateTime } from '@/lib/format-date'
 import { ResponsiveTable, type ResponsiveTableColumn } from '../components/responsive-table'

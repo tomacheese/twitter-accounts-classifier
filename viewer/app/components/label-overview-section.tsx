@@ -1,4 +1,3 @@
-import React from 'react'
 import Link from 'next/link'
 import { LabelDistributionChart } from './label-distribution-chart'
 import { LoadingStatus, Skeleton } from './skeleton'

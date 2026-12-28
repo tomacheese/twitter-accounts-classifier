@@ -1,4 +1,3 @@
-import React from 'react'
 import { notFound } from 'next/navigation'
 import { getPrismaClient } from '@/lib/prisma'
 import { getWeeklyReviewCycleDetail } from '@/lib/queries/operation-cycles'

@@ -1,5 +1,4 @@
 import Link from 'next/link'
-import React from 'react'
 import type { LatestCrawlSummary } from '@/lib/queries/latest-crawl-summary'
 import { LoadingStatus, Skeleton } from './skeleton'
 import { StatTile } from './stat-tile'
