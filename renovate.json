@@ -1,4 +1,11 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>book000/templates//renovate/base-private"]
+  "extends": ["github>book000/templates//renovate/base-private"],
+  "packageRules": [
+    {
+      "description": "effect は pnpm-workspace.yaml の overrides で @prisma/config の推移的依存を固定しているだけで、@prisma/config は v3 の API を使う。v4 にすると prisma generate が失敗する。",
+      "matchPackageNames": ["effect"],
+      "allowedVersions": "<4"
+    }
+  ]
 }
