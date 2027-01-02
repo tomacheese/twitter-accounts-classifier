@@ -1,5 +1,6 @@
 import { Logger } from '@book000/node-utils'
 import * as Sentry from '@sentry/node'
+import { getResponseErrorDiagnostics } from 'twitter-client'
 
 const logger = Logger.configure('monitoring/sentry')
 
@@ -23,7 +24,11 @@ export function captureException(error: unknown, context?: Record<string, unknow
   // context をそのまま渡すと Sentry の CaptureContext 判定にヒットせず、
   // 未知キーのオブジェクトとして黙って破棄されるため extra に包む。
   try {
-    Sentry.captureException(error, { extra: context })
+    // response 本体は機微情報を含み得るため、許可した数値の診断値のみを足す
+    const diagnostics = getResponseErrorDiagnostics(error)
+    Sentry.captureException(error, {
+      extra: diagnostics ? { ...context, ...diagnostics } : context,
+    })
   } catch (reportError) {
     logger.warn('Failed to report exception to GlitchTip', reportError as Error)
   }
